@@ -3,7 +3,10 @@ import { Send } from 'lucide-react'
 import FileUpload from './FileUpload'
 import MediaPreview from './MediaPreview'
 
-export default function InputArea({ onSend, isStreaming, media, isUploading, onFile, onRemoveMedia, editText, onEditConsumed }) {
+export default function InputArea({
+  onSend, isStreaming, media, isUploading, onFile, onRemoveMedia,
+  editText, onEditConsumed, uploadError, onClearUploadError,
+}) {
   const [text, setText] = useState('')
   const inputRef = useRef(null)
 
@@ -13,7 +16,14 @@ export default function InputArea({ onSend, isStreaming, media, isUploading, onF
       onEditConsumed?.()
       setTimeout(() => inputRef.current?.focus(), 0)
     }
-  }, [editText])
+  }, [editText, onEditConsumed])
+
+  useEffect(() => {
+    const el = inputRef.current
+    if (!el) return
+    el.style.height = 'auto'
+    el.style.height = Math.min(el.scrollHeight, 128) + 'px'
+  }, [text])
 
   function handleSubmit(e) {
     e?.preventDefault()
@@ -45,6 +55,12 @@ export default function InputArea({ onSend, isStreaming, media, isUploading, onF
       onDrop={handleDrop}
     >
       <MediaPreview media={media} onRemove={onRemoveMedia} />
+      {uploadError && (
+        <p className="upload-error" role="alert">
+          {uploadError}
+          <button onClick={onClearUploadError} aria-label="Xatoni yopish">&times;</button>
+        </p>
+      )}
       <div className="input-pill">
         <FileUpload onFile={onFile} disabled={isUploading || isStreaming} />
         <textarea
@@ -53,7 +69,7 @@ export default function InputArea({ onSend, isStreaming, media, isUploading, onF
           value={text}
           onChange={(e) => setText(e.target.value)}
           onKeyDown={handleKeyDown}
-          placeholder={isUploading ? 'Uploading…' : 'Ask anything…'}
+          placeholder={isUploading ? 'Yuklanmoqda…' : 'Savol bering…'}
           rows={1}
         />
         <button

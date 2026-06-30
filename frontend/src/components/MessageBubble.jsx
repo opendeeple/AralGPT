@@ -1,10 +1,14 @@
-import { useState, useEffect, useRef } from 'react'
+import { useState, useEffect, useRef, Fragment, Children, isValidElement, cloneElement } from 'react'
 import ReactMarkdown from 'react-markdown'
 import remarkGfm from 'remark-gfm'
 import remarkBreaks from 'remark-breaks'
 import { Prism as SyntaxHighlighter } from 'react-syntax-highlighter'
 import { oneDark } from 'react-syntax-highlighter/dist/esm/styles/prism'
-import { Code2, Copy, Check, Volume2, Square, RefreshCw, Pencil, Search, FileText, Loader } from 'lucide-react'
+import {
+  Code2, Copy, Check, Volume2, Square, RefreshCw, Pencil,
+  Search, FileText, Loader, ChevronDown, BookOpen,
+} from 'lucide-react'
+import { getTextContent } from '../hooks/useChat'
 
 const LANG_DISPLAY = {
   js: 'JavaScript', javascript: 'JavaScript',
@@ -17,7 +21,6 @@ const LANG_DISPLAY = {
   yaml: 'YAML', yml: 'YAML', xml: 'XML', md: 'Markdown',
 }
 
-// Strip all background colors from the theme so our .code-block background shows through
 const CODE_STYLE = Object.fromEntries(
   Object.entries(oneDark).map(([key, val]) => [
     key,
@@ -29,16 +32,18 @@ const CODE_STYLE = Object.fromEntries(
 
 function stripMarkdown(text) {
   return text
-    .replace(/```[\s\S]*?```/g, '')       // remove code blocks entirely
-    .replace(/`[^`]+`/g, '')              // remove inline code
-    .replace(/#{1,6}\s/g, '')             // headings
-    .replace(/\*\*(.+?)\*\*/g, '$1')      // bold
-    .replace(/\*(.+?)\*/g, '$1')          // italic
-    .replace(/\[([^\]]+)\]\([^)]+\)/g, '$1') // links
-    .replace(/^[-*+]\s/gm, '')            // list bullets
-    .replace(/^\d+\.\s/gm, '')            // numbered lists
+    .replace(/```[\s\S]*?```/g, '')
+    .replace(/`[^`]+`/g, '')
+    .replace(/#{1,6}\s/g, '')
+    .replace(/\*\*(.+?)\*\*/g, '$1')
+    .replace(/\*(.+?)\*/g, '$1')
+    .replace(/\[([^\]]+)\]\([^)]+\)/g, '$1')
+    .replace(/^[-*+]\s/gm, '')
+    .replace(/^\d+\.\s/gm, '')
     .trim()
 }
+
+// ── Code block ──────────────────────────────────────────────────────────────
 
 function CodeBlock({ language, children }) {
   const [copied, setCopied] = useState(false)
@@ -51,7 +56,7 @@ function CodeBlock({ language, children }) {
     navigator.clipboard.writeText(code).then(() => {
       setCopied(true)
       setTimeout(() => setCopied(false), 1500)
-    })
+    }).catch(() => {})
   }
 
   return (
@@ -61,7 +66,7 @@ function CodeBlock({ language, children }) {
           <Code2 size={14} className="code-icon" />
           {langDisplay}
         </span>
-        <button className="code-copy" onClick={copy} title="Copy code">
+        <button className="code-copy" onClick={copy} title="Kodni nusxalash">
           {copied ? <Check size={15} /> : <Copy size={15} />}
         </button>
       </div>
@@ -70,12 +75,8 @@ function CodeBlock({ language, children }) {
         language={langKey || 'text'}
         PreTag="div"
         customStyle={{
-          margin: 0,
-          padding: 0,
-          background: 'transparent',
-          fontSize: '0.8125rem',
-          fontFamily: 'var(--mono)',
-          lineHeight: '1.65',
+          margin: 0, padding: 0, background: 'transparent',
+          fontSize: '0.8125rem', fontFamily: 'var(--mono)', lineHeight: '1.65',
         }}
         codeTagProps={{ style: { fontFamily: 'var(--mono)', background: 'transparent' } }}
       >
@@ -85,8 +86,57 @@ function CodeBlock({ language, children }) {
   )
 }
 
-function ReasoningBlock({ isActive }) {
+// ── Markdown components shared across all text segments ──────────────────────
+
+const MD_COMPONENTS = {
+  p: ({ children }) => <p>{children}</p>,
+  ul: ({ children }) => <ul>{children}</ul>,
+  ol: ({ children }) => <ol>{children}</ol>,
+  li: ({ children }) => <li>{children}</li>,
+  strong: ({ children }) => <strong>{children}</strong>,
+  em: ({ children }) => <em>{children}</em>,
+  h1: ({ children }) => <h1>{children}</h1>,
+  h2: ({ children }) => <h2>{children}</h2>,
+  h3: ({ children }) => <h3>{children}</h3>,
+  a: ({ children, href }) => (
+    <a href={href} target="_blank" rel="noreferrer">{children}</a>
+  ),
+  pre({ children }) {
+    return (
+      <>
+        {Children.map(children, child =>
+          isValidElement(child) ? cloneElement(child, { isBlockCode: true }) : child
+        )}
+      </>
+    )
+  },
+  code({ className, children, isBlockCode, node: _node, ...props }) {
+    const match = /language-(\w+)/.exec(className || '')
+    if (isBlockCode) {
+      return <CodeBlock language={match?.[1]}>{children}</CodeBlock>
+    }
+    return <code className={className} {...props}>{children}</code>
+  },
+}
+
+function Markdown({ text }) {
+  const clean = text
+    .replace(/ /g, ' ')
+    .replace(/[ \t]+$/gm, '')
+    .replace(/\n{3,}/g, '\n\n')
+  if (!clean.trim()) return null
+  return (
+    <ReactMarkdown remarkPlugins={[remarkGfm, remarkBreaks]} components={MD_COMPONENTS}>
+      {clean}
+    </ReactMarkdown>
+  )
+}
+
+// ── Reasoning block ──────────────────────────────────────────────────────────
+
+function ReasoningBlock({ isActive, thinkingText }) {
   const [elapsed, setElapsed] = useState(0)
+  const [open, setOpen] = useState(false)
   const timerRef = useRef(null)
 
   useEffect(() => {
@@ -99,48 +149,154 @@ function ReasoningBlock({ isActive }) {
     return () => clearInterval(timerRef.current)
   }, [isActive])
 
-  if (!isActive) return null
+  if (!isActive && !thinkingText) return null
 
   return (
     <div className="reasoning-block">
-      <button className="reasoning-toggle" style={{ cursor: 'default' }}>
-        <span className="reasoning-dot active" />
-        <span className="reasoning-label">Reasoning…</span>
-        <span className="reasoning-timer">{elapsed}s</span>
+      <button
+        className="reasoning-toggle"
+        style={{ cursor: isActive || !thinkingText ? 'default' : 'pointer' }}
+        onClick={() => { if (!isActive && thinkingText) setOpen(o => !o) }}
+        aria-expanded={open}
+      >
+        <span className={`reasoning-dot${isActive ? ' active' : ''}`} />
+        <span className="reasoning-label">
+          {isActive ? 'Reasoning…' : `Thought for ${elapsed}s`}
+        </span>
+        <span className="reasoning-timer">{isActive ? `${elapsed}s` : ''}</span>
+        {!isActive && thinkingText && (
+          <ChevronDown size={12} className={`reasoning-chevron${open ? ' open' : ''}`} />
+        )}
       </button>
+      {open && thinkingText && (
+        <div className="reasoning-content">{thinkingText}</div>
+      )}
     </div>
   )
 }
+
+// ── Media grid ───────────────────────────────────────────────────────────────
 
 function MediaGrid({ media }) {
   if (!media || media.length === 0) return null
   return (
     <div className="media-grid">
-      {media.map((item, i) => {
-        const src = item.type === 'image' ? item.data_url : item.frames?.[0]
-        return (
-          <div key={i} className="media-thumb">
-            <img src={src} alt={item.filename} />
-            {item.type === 'video' && (
-              <span className="video-badge">&#127916; {item.frame_count}f</span>
-            )}
-          </div>
-        )
-      })}
+      {media.map((item, i) => (
+        <div key={item._id ?? i} className="media-thumb">
+          <img src={item.data_url} alt={item.filename} />
+        </div>
+      ))}
     </div>
   )
 }
 
-function SpeakButton({ content }) {
+// ── Tool chips (list_lex_documents, read_lex) ────────────────────────────────
+
+function ToolChip({ tc }) {
+  const isSearch = tc.name === 'list_lex_documents'
+  const isRunning = tc.status === 'running'
+
+  const isClickable = !isRunning && !tc.error && (
+    (isSearch && tc.results?.length > 0) ||
+    (!isSearch && tc.docId)
+  )
+
+  function handleClick() {
+    if (isSearch) {
+      window.dispatchEvent(new CustomEvent('open-search-sheet', {
+        detail: { query: tc.args?.query || '', results: tc.results },
+      }))
+    } else {
+      window.dispatchEvent(new CustomEvent('open-doc-panel', {
+        detail: { doc_id: tc.docId, title: tc.title, summary: tc.summary },
+      }))
+    }
+  }
+
+  const Icon = isSearch ? Search : FileText
+  const label = isSearch
+    ? [tc.args?.type, `${tc.args?.page ?? 1}-sahifa`].join(' · ')
+    : (tc.title || tc.args?.query || 'o\'qish')
+
+  return (
+    <span
+      className={`tool-chip${isRunning ? ' running' : ''}${isClickable ? ' clickable' : ''}`}
+      onClick={isClickable ? handleClick : undefined}
+      role={isClickable ? 'button' : undefined}
+      tabIndex={isClickable ? 0 : undefined}
+      onKeyDown={isClickable ? (e) => { if (e.key === 'Enter' || e.key === ' ') handleClick() } : undefined}
+    >
+      {isRunning ? <Loader size={11} className="spin" /> : <Icon size={11} />}
+      <span className="tool-chip-label">{label}</span>
+      {isSearch && !isRunning && !tc.error && tc.totalFound != null && (
+        <span className="tool-chip-count">
+          {tc.returned != null ? `${tc.returned}/` : ''}{tc.totalFound.toLocaleString()}
+        </span>
+      )}
+      {tc.error && <span className="tool-chip-err">xato</span>}
+    </span>
+  )
+}
+
+// ── Lex activity block ───────────────────────────────────────────────────────
+
+function LexBlock({ tc }) {
+  const isRunning = tc.status === 'running'
+  const [open, setOpen] = useState(true)
+
+  useEffect(() => {
+    if (!isRunning) setOpen(false)
+  }, [isRunning])
+
+  return (
+    <div className={`lex-block${isRunning ? ' running' : ''}`}>
+      <button
+        className="lex-block-header"
+        onClick={() => { if (!isRunning) setOpen(o => !o) }}
+        disabled={isRunning}
+      >
+        <BookOpen size={11} />
+        <span className="lex-block-title">lex.uz</span>
+        {tc.args?.query && (
+          <span className="lex-block-query">{tc.args.query}</span>
+        )}
+        {isRunning
+          ? <Loader size={11} className="spin lex-chevron" />
+          : <ChevronDown size={12} className={`lex-chevron${open ? '' : ' collapsed'}`} />
+        }
+      </button>
+
+      {open && (
+        <div className="lex-block-body">
+          {(tc.subSegments || []).map((sub, i) => {
+            if (sub.type === 'text') {
+              if (!sub.text.trim()) return null
+              return <span key={i} className="lex-narration">{sub.text.trim()}</span>
+            }
+            if (sub.type === 'tool_call') {
+              return <ToolChip key={i} tc={sub} />
+            }
+            return null
+          })}
+          {isRunning && <span className="stream-cursor" />}
+        </div>
+      )}
+    </div>
+  )
+}
+
+// ── AI message content ───────────────────────────────────────────────────────
+
+function SpeakButton({ text }) {
   const [speaking, setSpeaking] = useState(false)
+  if (typeof window === 'undefined' || !window.speechSynthesis) return null
 
   function toggle() {
-    if (!window.speechSynthesis) return
     if (speaking) {
       window.speechSynthesis.cancel()
       setSpeaking(false)
     } else {
-      const utter = new SpeechSynthesisUtterance(stripMarkdown(content))
+      const utter = new SpeechSynthesisUtterance(stripMarkdown(text))
       utter.onend = () => setSpeaking(false)
       utter.onerror = () => setSpeaking(false)
       window.speechSynthesis.cancel()
@@ -153,73 +309,35 @@ function SpeakButton({ content }) {
     <button
       className={`speak-btn${speaking ? ' speaking' : ''}`}
       onClick={toggle}
-      title={speaking ? 'Stop' : 'Read aloud'}
+      title={speaking ? "To'xtatish" : "Ovozli o'qish"}
     >
       {speaking ? <Square size={13} /> : <Volume2 size={16} />}
     </button>
   )
 }
 
-function ToolCallItem({ tc }) {
-  const Icon = tc.name === 'search_lex_uz' ? Search : FileText
-  const isRunning = tc.status === 'running'
-  const isSearchDone = tc.name === 'search_lex_uz' && tc.status === 'done' && tc.results?.length > 0
-  const isDocDone = tc.name === 'read_lex_uz_document' && tc.status === 'done' && tc.args?.doc_id
-  const isClickable = isSearchDone || isDocDone
-
-  function handleClick() {
-    if (isSearchDone) {
-      window.dispatchEvent(new CustomEvent('open-search-sheet', {
-        detail: { query: tc.args?.query || '', results: tc.results },
-      }))
-    } else if (isDocDone) {
-      window.dispatchEvent(new CustomEvent('open-doc-panel', {
-        detail: { doc_id: tc.args.doc_id, title: tc.title, summary: tc.summary },
-      }))
-    }
-  }
-
-  return (
-    <div
-      className={`tool-call-item${isRunning ? ' running' : ''}${isClickable ? ' clickable' : ''}`}
-      onClick={handleClick}
-    >
-      <span className="tool-call-icon">
-        {isRunning ? <Loader size={13} className="spin" /> : <Icon size={13} />}
-      </span>
-      {tc.name === 'search_lex_uz' && tc.args?.query && (
-        <span className="tool-call-detail">{tc.args.query}</span>
-      )}
-      {tc.name === 'read_lex_uz_document' && (
-        <span className="tool-call-detail">
-          {tc.title || (tc.args?.doc_id ? `#${tc.args.doc_id}` : '')}
-        </span>
-      )}
-      {tc.name === 'search_lex_uz' && tc.status === 'done' && !tc.error && tc.totalFound != null && (
-        <span className="tool-call-result">{tc.totalFound.toLocaleString()} ta topildi</span>
-      )}
-      {tc.error && <span className="tool-call-error">xato</span>}
-    </div>
-  )
-}
-
 function AiActions({ message, onRetry }) {
   const [copied, setCopied] = useState(false)
+  const text = getTextContent(message)
 
   function copyText() {
-    navigator.clipboard.writeText(stripMarkdown(message.content)).then(() => {
+    navigator.clipboard.writeText(stripMarkdown(text)).then(() => {
       setCopied(true)
       setTimeout(() => setCopied(false), 1500)
-    })
+    }).catch(() => {})
   }
 
   return (
     <div className="ai-actions">
-      <SpeakButton content={message.content} />
-      <button className="ai-action-btn" onClick={copyText} title="Copy response">
+      <SpeakButton text={text} />
+      <button className="ai-action-btn" onClick={copyText} title="Javobni nusxalash">
         {copied ? <Check size={16} /> : <Copy size={16} />}
       </button>
-      <button className="ai-action-btn" onClick={() => onRetry?.(message.id)} title="Try again">
+      <button
+        className="ai-action-btn"
+        onClick={() => onRetry?.(message.id)}
+        title="Qayta urinish"
+      >
         <RefreshCw size={16} />
       </button>
     </div>
@@ -227,62 +345,47 @@ function AiActions({ message, onRetry }) {
 }
 
 function AiContent({ message, onRetry }) {
-  const { events = [], content, isStreaming } = message
-  const text = content
-    .replace(/ /g, ' ')
-    .replace(/[ \t]+$/gm, '')
-    .replace(/\n{3,}/g, '\n\n')
-
-  const lastEvent = events[events.length - 1]
-  const toolCalls = events.filter(ev => ev.type === 'tool_call')
-
-  // Show the reasoning timer whenever streaming with no content yet.
-  // A single element at a fixed JSX position ensures the timer never resets
-  // when the condition switches between "waiting" and "active thinking" states.
-  const isReasoning = isStreaming && !content
+  const { segments = [], thinking = '', isStreaming } = message
+  const hasText = segments.some(s => s.type === 'text' && s.text.trim())
+  // Only show "Reasoning…" when absolutely nothing has started yet
+  const isWaiting = isStreaming && segments.length === 0 && !thinking
 
   return (
     <div className={`ai-text${message.isError ? ' ai-error' : ''}`}>
-      {toolCalls.length > 0 && (
-        <div className="tool-calls-group">
-          {toolCalls.map((tc, i) => <ToolCallItem key={i} tc={tc} />)}
-        </div>
+      {(isWaiting || thinking) && (
+        <ReasoningBlock isActive={isWaiting} thinkingText={thinking} />
       )}
-      {isReasoning && <ReasoningBlock isActive={true} />}
-      <ReactMarkdown
-        remarkPlugins={[remarkGfm, remarkBreaks]}
-        components={{
-          p: ({ children }) => <p>{children}</p>,
-          ul: ({ children }) => <ul>{children}</ul>,
-          ol: ({ children }) => <ol>{children}</ol>,
-          li: ({ children }) => <li>{children}</li>,
-          strong: ({ children }) => <strong>{children}</strong>,
-          em: ({ children }) => <em>{children}</em>,
-          h1: ({ children }) => <h1>{children}</h1>,
-          h2: ({ children }) => <h2>{children}</h2>,
-          h3: ({ children }) => <h3>{children}</h3>,
-          a: ({ children, href }) => (
-            <a href={href} target="_blank" rel="noreferrer">{children}</a>
-          ),
-          pre: ({ children }) => <>{children}</>,
-          code({ inline, className, children, ...props }) {
-            const match = /language-(\w+)/.exec(className || '')
-            if (!inline && match) {
-              return <CodeBlock language={match[1]}>{children}</CodeBlock>
-            }
-            return <code className={className} {...props}>{children}</code>
-          },
-        }}
-      >
-        {text}
-      </ReactMarkdown>
-      {isStreaming && content && <span className="stream-cursor" />}
-      {!isStreaming && content && (
+
+      {segments.map((seg, i) => {
+        if (seg.type === 'text') {
+          const isLastSeg = i === segments.length - 1
+          return (
+            <Fragment key={i}>
+              <Markdown text={seg.text} />
+              {isStreaming && isLastSeg && seg.text && (
+                <span className="stream-cursor" />
+              )}
+            </Fragment>
+          )
+        }
+        if (seg.type === 'tool_call' && seg.name === 'lex') {
+          return <LexBlock key={i} tc={seg} />
+        }
+        // Fallback top-level chip (shouldn't normally occur)
+        if (seg.type === 'tool_call') {
+          return <ToolChip key={i} tc={seg} />
+        }
+        return null
+      })}
+
+      {!isStreaming && hasText && (
         <AiActions message={message} onRetry={onRetry} />
       )}
     </div>
   )
 }
+
+// ── User message ─────────────────────────────────────────────────────────────
 
 function UserActions({ message, onEdit }) {
   const [copied, setCopied] = useState(false)
@@ -291,25 +394,29 @@ function UserActions({ message, onEdit }) {
     navigator.clipboard.writeText(message.content).then(() => {
       setCopied(true)
       setTimeout(() => setCopied(false), 1500)
-    })
+    }).catch(() => {})
   }
 
   return (
     <div className="user-actions">
-      <button className="ai-action-btn" onClick={copyText} title="Copy message">
+      <button className="ai-action-btn" onClick={copyText} title="Xabarni nusxalash">
         {copied ? <Check size={16} /> : <Copy size={16} />}
       </button>
-      <button className="ai-action-btn" onClick={() => onEdit?.(message.id)} title="Edit message">
+      <button
+        className="ai-action-btn"
+        onClick={() => onEdit?.(message.id)}
+        title="Xabarni tahrirlash"
+      >
         <Pencil size={16} />
       </button>
     </div>
   )
 }
 
-export default function MessageBubble({ message, onRetry, onEdit }) {
-  const isUser = message.role === 'user'
+// ── Export ───────────────────────────────────────────────────────────────────
 
-  if (isUser) {
+export default function MessageBubble({ message, onRetry, onEdit }) {
+  if (message.role === 'user') {
     return (
       <div className="msg-row user">
         <div className="user-msg-wrap">

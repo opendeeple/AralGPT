@@ -11,7 +11,7 @@ export function useFileUpload() {
     setError(null)
     try {
       const result = await uploadFile(file)
-      setMedia((prev) => [...prev, result])
+      setMedia((prev) => [...prev, { ...result, _id: crypto.randomUUID() }])
     } catch (err) {
       setError(err.message)
     } finally {
@@ -19,11 +19,13 @@ export function useFileUpload() {
     }
   }, [])
 
-  const removeMedia = useCallback((index) => {
-    setMedia((prev) => prev.filter((_, i) => i !== index))
+  const removeMedia = useCallback((id) => {
+    setMedia((prev) => prev.filter((item) => item._id !== id))
   }, [])
 
   const clearMedia = useCallback(() => setMedia([]), [])
 
-  return { media, isUploading, error, addFile, removeMedia, clearMedia }
+  const clearError = useCallback(() => setError(null), [])
+
+  return { media, isUploading, error, addFile, removeMedia, clearMedia, clearError }
 }

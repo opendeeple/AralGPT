@@ -17,7 +17,7 @@ export default function FileUpload({ onFile, disabled }) {
       <input
         ref={inputRef}
         type="file"
-        accept="image/*,video/*"
+        accept="image/*"
         style={{ display: 'none' }}
         onChange={handleChange}
       />
@@ -25,7 +25,8 @@ export default function FileUpload({ onFile, disabled }) {
         className="icon-btn"
         onClick={() => inputRef.current?.click()}
         disabled={disabled}
-        title="Attach image or video"
+        title="Rasm biriktirish"
+        aria-label="Rasm biriktirish"
       >
         <Paperclip size={16} />
       </button>

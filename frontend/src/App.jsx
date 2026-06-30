@@ -1,4 +1,4 @@
-import { useState, useEffect } from 'react'
+import { useState, useEffect, useCallback } from 'react'
 import { useChat } from './hooks/useChat'
 import { useFileUpload } from './hooks/useFileUpload'
 import ChatWindow from './components/ChatWindow'
@@ -8,7 +8,7 @@ import './index.css'
 
 function App() {
   const { messages, sendMessage, retryMessage, editMessage, isStreaming, clearMessages } = useChat()
-  const { media, isUploading, addFile, removeMedia, clearMedia } = useFileUpload()
+  const { media, isUploading, error: uploadError, addFile, removeMedia, clearMedia, clearError: clearUploadError } = useFileUpload()
   const [editText, setEditText] = useState('')
   const [panel, setPanel] = useState(null) // { type: 'search', query, results } | { type: 'doc', doc_id, title }
 
@@ -32,6 +32,8 @@ function App() {
     clearMedia()
   }
 
+  const handleEditConsumed = useCallback(() => setEditText(''), [])
+
   function handleEdit(messageId) {
     const result = editMessage(messageId)
     if (result) setEditText(result.content)
@@ -40,21 +42,24 @@ function App() {
   return (
     <div className="app">
       <header className="app-header">
-        <span className="header-title">Chat</span>
-        <div className="header-sep" />
-        <span className="model-badge">qwen3.5</span>
+        <span className="header-title">AralGPT</span>
         <button
           className="clear-btn"
           onClick={clearMessages}
           disabled={messages.length === 0}
         >
-          New chat
+          Yangi suhbat
         </button>
       </header>
 
       <div className="main-layout">
         <div className="chat-col">
-          <ChatWindow messages={messages} onRetry={retryMessage} onEdit={handleEdit} />
+          <ChatWindow
+            messages={messages}
+            onRetry={retryMessage}
+            onEdit={handleEdit}
+            onExampleClick={(prompt) => handleSend(prompt, [])}
+          />
           <div className="footer" style={{ paddingTop: '0.5rem' }}>
             <InputArea
               onSend={handleSend}
@@ -64,7 +69,9 @@ function App() {
               onFile={addFile}
               onRemoveMedia={removeMedia}
               editText={editText}
-              onEditConsumed={() => setEditText('')}
+              onEditConsumed={handleEditConsumed}
+              uploadError={uploadError}
+              onClearUploadError={clearUploadError}
             />
           </div>
         </div>

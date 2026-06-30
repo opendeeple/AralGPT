@@ -27,7 +27,8 @@ export async function* streamChat(messages) {
       if (payload === '[DONE]') return
       try {
         const parsed = JSON.parse(payload)
-        if (parsed.error) throw new Error(parsed.error)
+        // Only throw on fatal top-level errors (no type), not on tool_result errors
+        if (parsed.error && !parsed.type) throw new Error(parsed.error)
         if (parsed.type === 'tool_start' || parsed.type === 'tool_result') {
           yield parsed
         } else if (parsed.type && parsed.text) {

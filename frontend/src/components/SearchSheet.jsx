@@ -13,6 +13,7 @@ function SearchPanel({ query, initialResults, onClose }) {
   const [totalFound, setTotalFound] = useState(agentResults ? initialResults.length : 0)
   const [page, setPage] = useState(1)
   const [loading, setLoading] = useState(false)
+  const [fetchError, setFetchError] = useState(null)
 
   useEffect(() => {
     if (agentResults) return // agent already filtered — skip lex.uz re-fetch
@@ -22,12 +23,16 @@ function SearchPanel({ query, initialResults, onClose }) {
 
   async function fetchPage(q, p, reset = false) {
     setLoading(true)
+    setFetchError(null)
     try {
       const res = await fetch(`/api/search?query=${encodeURIComponent(q)}&page=${p}&limit=${PAGE_SIZE}`)
+      if (!res.ok) throw new Error(res.status)
       const data = await res.json()
       const incoming = data.results || []
       setResults(prev => reset ? incoming : [...prev, ...incoming])
       setTotalFound(data.total_found || 0)
+    } catch (err) {
+      setFetchError(err.message)
     } finally {
       setLoading(false)
     }
@@ -39,6 +44,12 @@ function SearchPanel({ query, initialResults, onClose }) {
     fetchPage(query, next)
   }
 
+  function handleItemClick(r) {
+    window.dispatchEvent(new CustomEvent('open-doc-panel', {
+      detail: { doc_id: r.doc_id, title: r.title }
+    }))
+  }
+
   const hasMore = !agentResults && results.length < totalFound
 
   return (
@@ -48,7 +59,12 @@ function SearchPanel({ query, initialResults, onClose }) {
         {totalFound > 0 && (
           <span className="results-panel-count">{totalFound.toLocaleString()} ta</span>
         )}
-        <button className="results-panel-close" onClick={onClose} title="Yopish">
+        <button
+          className="results-panel-close"
+          onClick={onClose}
+          title="Yopish"
+          aria-label="Yopish"
+        >
           <X size={16} />
         </button>
       </div>
@@ -58,14 +74,19 @@ function SearchPanel({ query, initialResults, onClose }) {
           <div className="results-loading"><Loader size={16} className="spin" /></div>
         )}
 
-        {results.map((r, i) => (
-          <div key={i} className="results-item" onClick={() => {
-            window.dispatchEvent(new CustomEvent('open-doc-panel', {
-              detail: { doc_id: r.doc_id, title: r.title }
-            }))
-          }}>
+        {results.map((r) => (
+          <div
+            key={r.doc_id}
+            className="results-item"
+            role="button"
+            tabIndex={0}
+            onClick={() => handleItemClick(r)}
+            onKeyDown={(e) => { if (e.key === 'Enter' || e.key === ' ') handleItemClick(r) }}
+          >
             <span className="results-item-title">{r.title}</span>
-            {r.meta && <span className="results-item-meta">{r.meta}</span>}
+            <span className="results-item-meta">
+              {[r.doc_type, r.date, r.reg_num].filter(Boolean).join(' · ')}
+            </span>
             <a href={r.url} target="_blank" rel="noreferrer"
                className="results-item-ext" title="Lex.uz da ochish"
                onClick={e => e.stopPropagation()}>
@@ -82,8 +103,14 @@ function SearchPanel({ query, initialResults, onClose }) {
           </button>
         )}
 
-        {!loading && results.length === 0 && (
+        {!loading && results.length === 0 && !fetchError && (
           <p className="results-empty">Natija topilmadi</p>
+        )}
+
+        {fetchError && !loading && (
+          <p className="results-empty" style={{ color: 'var(--destructive)' }}>
+            Xato: {fetchError}
+          </p>
         )}
       </div>
     </div>
@@ -100,7 +127,12 @@ function DocPanel({ doc_id, title, summary, onClose }) {
         <a className="results-panel-ext" href={lexUrl} target="_blank" rel="noreferrer" title="Lex.uz da ochish">
           <ExternalLink size={14} />
         </a>
-        <button className="results-panel-close" onClick={onClose} title="Yopish">
+        <button
+          className="results-panel-close"
+          onClick={onClose}
+          title="Yopish"
+          aria-label="Yopish"
+        >
           <X size={16} />
         </button>
       </div>

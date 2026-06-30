@@ -1,5 +1,5 @@
+from typing import List, Literal, Optional, Union
 from pydantic import BaseModel
-from typing import Literal, Union, List, Optional
 
 
 class TextContent(BaseModel):
@@ -33,19 +33,3 @@ class HealthResponse(BaseModel):
     status: str
     ollama_reachable: bool
     model: str
-
-
-class UploadImageResponse(BaseModel):
-    type: Literal["image"]
-    filename: str
-    data_url: str
-    width: int
-    height: int
-
-
-class UploadVideoResponse(BaseModel):
-    type: Literal["video"]
-    filename: str
-    frames: List[str]
-    frame_count: int
-    duration_seconds: Optional[float] = None

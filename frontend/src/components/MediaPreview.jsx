@@ -3,24 +3,19 @@ export default function MediaPreview({ media, onRemove }) {
 
   return (
     <div className="media-preview-strip">
-      {media.map((item, i) => {
-        const src = item.type === 'image' ? item.data_url : item.frames?.[0]
-        return (
-          <div key={i} className="preview-thumb">
-            <img src={src} alt={item.filename} />
-            {item.type === 'video' && (
-              <span className="preview-badge">&#127916;</span>
-            )}
-            <button
-              className="preview-remove"
-              onClick={() => onRemove(i)}
-              title="Remove"
-            >
-              &times;
-            </button>
-          </div>
-        )
-      })}
+      {media.map((item) => (
+        <div key={item._id} className="preview-thumb">
+          <img src={item.data_url} alt={item.filename} />
+          <button
+            className="preview-remove"
+            onClick={() => onRemove(item._id)}
+            title="O'chirish"
+            aria-label={`${item.filename} ni o'chirish`}
+          >
+            &times;
+          </button>
+        </div>
+      ))}
     </div>
   )
 }

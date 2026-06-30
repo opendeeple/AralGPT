@@ -1,90 +1,23 @@
+"""HTTP layer for lex.uz — search and document fetch with no LLM involvement."""
+
 import re
+from urllib.parse import quote
+
 import httpx
 from bs4 import BeautifulSoup
 
 BASE_URL = "https://lex.uz"
 
-# Supported document type filters (lex.uz fform_id values from f_by_form select).
-DOC_TYPES: dict[int, str] = {
-    3964: "Kodeks",
-    3968: "Qonun",
-    3972: "Qaror",
-    3973: "Farmon",
-    588:  "Farmoyish",
-    486:  "Buyruq",
-    487:  "Nizom",
-    4131: "Konstitutsiya",
-}
 HEADERS = {
-    "User-Agent": "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36",
+    "User-Agent": (
+        "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) "
+        "AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36"
+    ),
     "Accept": "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8",
     "Accept-Language": "uz,en;q=0.9",
 }
 
-def _normalize_query(query: str) -> str:
-    # lex.uz uses U+02BC (MODIFIER LETTER APOSTROPHE) for Uzbek ʼ.
-    # ASCII apostrophe and curly quotes trigger a redirect that httpx mishandles.
-    return query.replace("'", "ʼ").replace("‘", "ʼ").replace("’", "ʼ")
-
-SEARCH_TOOL = {
-        "type": "function",
-        "function": {
-            "name": "search_lex_uz",
-            "description": (
-                "Search legal documents on lex.uz — the official legal database of Uzbekistan. "
-                "Use this when the user asks about Uzbek laws, regulations, decrees, codes, or legal acts. "
-                "Returns titles, document IDs, and metadata of matching documents."
-            ),
-            "parameters": {
-                "type": "object",
-                "properties": {
-                    "query": {
-                        "type": "string",
-                        "description": (
-                            "Short search query (1–3 key words) in Uzbek Latin script or Russian. "
-                            "Use core legal terms only — do NOT write full sentences or combine many words. "
-                            "Good examples: 'ta\\'til', 'mehnat kodeksi', 'soliq', 'yer kadastri'. "
-                            "Bad examples: 'mehnat ta\\'tili haqida qonun bormi' (too long, returns nothing)."
-                        ),
-                    },
-                },
-                "required": ["query"],
-            },
-        },
-}
-
-READ_TOOL = {
-        "type": "function",
-        "function": {
-            "name": "read_lex_uz_document",
-            "description": (
-                "Read a legal document from lex.uz and get a focused summary answering your specific query. "
-                "Use this after search_lex_uz returns relevant doc_ids."
-            ),
-            "parameters": {
-                "type": "object",
-                "properties": {
-                    "doc_id": {
-                        "type": "string",
-                        "description": "The document ID from search results (e.g. '123456' or '-123456')",
-                    },
-                    "query": {
-                        "type": "string",
-                        "description": (
-                            "What specific information do you need from this document? "
-                            "Be precise — e.g. 'minimum annual leave duration for employees' "
-                            "or 'tax rates for individual entrepreneurs'."
-                        ),
-                    },
-                },
-                "required": ["doc_id", "query"],
-            },
-        },
-}
-
-TOOLS = [SEARCH_TOOL, READ_TOOL]
-READ_ONLY_TOOLS = [READ_TOOL]
-
+# CSS classes that carry actual document content (from lex.uz HTML structure)
 _CONTENT_CLASSES = {
     "ACCEPTING_BODY", "ACT_FORM", "ACT_TITLE", "GRIF_PARLAMENT",
     "ACT_TEXT", "CLAUSE", "CLAUSE_TITLE",
@@ -92,20 +25,30 @@ _CONTENT_CLASSES = {
     "SIGNATURE", "ACT_ESSENTIAL_ELEMENTS",
 }
 
-MAX_DOC_CHARS = 8_000
+
+def _normalize_query(query: str) -> str:
+    # lex.uz uses U+02BC (MODIFIER LETTER APOSTROPHE) for Uzbek ʼ.
+    # ASCII apostrophe and curly quotes trigger a redirect that httpx mishandles.
+    return query.replace("'", "ʼ").replace("‘", "ʼ").replace("’", "ʼ")
 
 
-async def search_lex_uz(query: str, limit: int = 5, page: int = 1, fform_id: int | None = None) -> dict:
-    """Search lex.uz.
+async def search_lex_uz(
+    query: str,
+    limit: int = 10,
+    page: int = 1,
+    fform_id: int | None = None,
+) -> dict:
+    """
+    Search lex.uz for documents matching `query`.
 
     Args:
-        fform_id: Optional document-form filter (from lex.uz's <select id="f_by_form">):
-            3964 = Kodeks, 3968 = Qonun, 3973 = Farmon, 3972 = Qaror.
-            Pass None to search all document types.
+        fform_id: Optional document type filter (lex.uz fform_id):
+            3964=Kodeks, 3968=Qonun, 3972=Qaror, 3973=Farmon,
+            588=Farmoyish, 486=Buyruq, 487=Nizom, 4131=Konstitutsiya
+    Returns dict with: query, total_found, returned, results (list of dicts).
+    Each result: doc_id, title, date, meta, url.
     """
     limit = max(1, min(20, limit))
-    page = max(1, page)
-    from urllib.parse import quote
     url = f"{BASE_URL}/uz/search/nat?query={quote(_normalize_query(query))}&page={page}"
     if fform_id:
         url += f"&fform_id={fform_id}"
@@ -115,7 +58,7 @@ async def search_lex_uz(query: str, limit: int = 5, page: int = 1, fform_id: int
             resp = await client.get(url, headers=HEADERS)
             resp.raise_for_status()
     except Exception as e:
-        return {"error": str(e), "results": [], "total_found": 0}
+        return {"query": query, "error": str(e), "results": [], "total_found": 0, "returned": 0}
 
     soup = BeautifulSoup(resp.text, "lxml")
 
@@ -132,12 +75,45 @@ async def search_lex_uz(query: str, limit: int = 5, page: int = 1, fform_id: int
         href = link.get("href", "")
         doc_id = href.split("/docs/")[-1].split("?")[0].strip("/")
         title = link.get_text(strip=True)
+
+        # Extract adoption date from the row (format: DD.MM.YYYY)
+        # All metadata lives in the badge text: "Qonun, 22.06.2026 yildagi O'RQ-1154-son"
         badge = row.select_one(".badge")
-        meta = badge.get_text(strip=True) if badge else ""
+        badge_text = badge.get_text(strip=True) if badge else ""
+
+        date_str = ""
+        m2 = re.search(r"(\d{2})\.(\d{2})\.(\d{4})", badge_text)
+        if m2:
+            date_str = f"{m2.group(3)}-{m2.group(2)}-{m2.group(1)}"
+
+        # Registration number: last token ending in "-son" (e.g. "O'RQ-1154-son")
+        reg_num = ""
+        m3 = re.search(r"([\w'ʼ\-]+\-son)\b", badge_text)
+        if m3:
+            reg_num = m3.group(1)
+
+        # Document type: text before the first comma in the badge
+        doc_type = badge_text.split(",")[0].strip() if badge_text else ""
+
+        # Active/repealed status from the icon's CSS class
+        status = "unknown"
+        status_icon = row.select_one("span.lx_act_state i")
+        if status_icon:
+            classes = " ".join(status_icon.get("class") or [])
+            if "status_code_y" in classes:
+                status = "active"
+            elif "status_code_r" in classes:
+                status = "repealed"
+            elif "status_code_n" in classes:
+                status = "not_in_force"
+
         results.append({
             "doc_id": doc_id,
             "title": title,
-            "meta": meta,
+            "date": date_str,
+            "reg_num": reg_num,
+            "doc_type": doc_type,
+            "status": status,
             "url": f"{BASE_URL}{href}",
         })
 
@@ -149,7 +125,12 @@ async def search_lex_uz(query: str, limit: int = 5, page: int = 1, fform_id: int
     }
 
 
-async def read_lex_uz_document(doc_id: str, max_chars: int | None = MAX_DOC_CHARS, offset: int = 0) -> dict:
+async def read_lex_uz_document(doc_id: str, max_chars: int | None = None) -> dict:
+    """
+    Fetch a lex.uz document and return its full text.
+
+    Returns dict with: doc_id, title, url, full_text, total_chars.
+    """
     url = f"{BASE_URL}/uz/docs/{doc_id}"
 
     try:
@@ -174,22 +155,11 @@ async def read_lex_uz_document(doc_id: str, max_chars: int | None = MAX_DOC_CHAR
     title_tag = soup.find("title")
     title = title_tag.get_text(strip=True) if title_tag else ""
 
-    header_label = ""
-    doc_header = soup.find("div", class_=re.compile(r"docHeader"))
-    if doc_header:
-        label = doc_header.find("div", class_=re.compile(r"label|title", re.I))
-        if label:
-            header_label = label.get_text(strip=True)
-
-    reg_num_tag = soup.find("div", id="lx_lact_num_top")
-    reg_num = reg_num_tag.get_text(strip=True) if reg_num_tag else ""
-
     parts = []
     seen: set[str] = set()
     for div in cont.find_all(True, recursive=True):
         css = set(div.get("class") or [])
         if css & _CONTENT_CLASSES:
-            # Use space separator so inline <a> links stay on the same line
             text = " ".join(div.get_text(separator=" ", strip=True).split())
             if text and text not in seen:
                 parts.append(text)
@@ -200,26 +170,21 @@ async def read_lex_uz_document(doc_id: str, max_chars: int | None = MAX_DOC_CHAR
 
     full_text = "\n\n".join(parts)
     total_chars = len(full_text)
-    if offset > 0:
-        full_text = full_text[offset:]
-    truncated = max_chars is not None and len(full_text) > max_chars
-    if truncated:
+
+    if max_chars is not None and len(full_text) > max_chars:
         full_text = full_text[:max_chars]
 
     return {
         "doc_id": doc_id,
         "title": title,
-        "header_label": header_label,
-        "reg_num": reg_num,
         "url": url,
         "full_text": full_text,
         "total_chars": total_chars,
-        "offset": offset,
-        "truncated": truncated,
     }
 
 
 async def fetch_document_html(doc_id: str) -> str:
+    """Return a self-contained HTML page for the document (for the /api/document-html endpoint)."""
     url = f"{BASE_URL}/uz/docs/{doc_id}"
     try:
         async with httpx.AsyncClient(timeout=30, follow_redirects=True) as client:
@@ -230,24 +195,25 @@ async def fetch_document_html(doc_id: str) -> str:
 
     soup = BeautifulSoup(resp.text, "lxml")
 
-    # Collect all <style> blocks and fix relative /path URLs → absolute
     css_parts = []
     for tag in soup.find_all("style"):
         css = tag.string or ""
-        css = re.sub(r'url\(\s*["\']?(/[^"\')\s]+)["\']?\s*\)', lambda m: f'url({BASE_URL}{m.group(1)})', css)
+        css = re.sub(
+            r'url\(\s*["\']?(/[^"\')\s]+)["\']?\s*\)',
+            lambda m: f'url({BASE_URL}{m.group(1)})',
+            css,
+        )
         css_parts.append(css)
 
     cont = soup.find("div", id="divCont")
     if not cont:
         return "<p>Hujjat topilmadi</p>"
 
-    # Remove interactive overlays / tooltips that break layout
     for el in cont.find_all("div", class_=re.compile(r"lx_elem[23]")):
         el.decompose()
     for el in cont.find_all(id=re.compile(r"tooltip|popup", re.I)):
         el.decompose()
 
-    # Fix relative hrefs and srcs so links and images work
     for a in cont.find_all("a", href=True):
         href = a["href"]
         if href.startswith("/"):
@@ -276,17 +242,3 @@ html,body{{margin:0;padding:0;background:#fff;color:#111;font-size:14px;}}
 {content_html}
 </body>
 </html>"""
-
-
-async def execute_lex_tool(name: str, args: dict) -> dict:
-    if name == "search_lex_uz":
-        return await search_lex_uz(
-            query=str(args.get("query", "")),
-            limit=int(args.get("limit", 5)),
-            page=int(args.get("page", 1)),
-            fform_id=args.get("fform_id"),
-        )
-    elif name == "read_lex_uz_document":
-        return await read_lex_uz_document(doc_id=str(args.get("doc_id", "")))
-    else:
-        return {"error": f"Unknown tool: {name}"}
