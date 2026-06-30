@@ -196,6 +196,8 @@ async def chat(request: ChatRequest):
                         "",
                     )
 
+                    # Parse all tool calls upfront
+                    parsed_calls = []
                     for tc in tool_calls_found:
                         fn = tc.get("function", {})
                         fn_name = fn.get("name", "")
@@ -205,13 +207,26 @@ async def chat(request: ChatRequest):
                                 fn_args = json.loads(fn_args)
                             except Exception:
                                 fn_args = {}
+                        parsed_calls.append((fn_name, fn_args))
 
+                    # Emit tool_start for all tools before executing any
+                    for fn_name, fn_args in parsed_calls:
                         yield f"data: {json.dumps({'type': 'tool_start', 'name': fn_name, 'args': fn_args})}\n\n"
 
-                        result = await execute_agent_tool(fn_name, fn_args, user_question=user_question)
+                    # Execute all tool calls in parallel (HTTP fetches and embeddings overlap)
+                    tool_results = await asyncio.gather(
+                        *[
+                            execute_agent_tool(fn_name, fn_args, user_question=user_question)
+                            for fn_name, fn_args in parsed_calls
+                        ],
+                        return_exceptions=True,
+                    )
 
+                    # Emit results and append to conversation
+                    for (fn_name, _fn_args), result in zip(parsed_calls, tool_results):
+                        if isinstance(result, Exception):
+                            result = {"error": str(result)}
                         yield f"data: {json.dumps({'type': 'tool_result', 'name': fn_name, 'title': result.get('title'), 'total_found': result.get('total_found'), 'returned': result.get('returned'), 'results': result.get('results'), 'summary': result.get('summary'), 'error': result.get('error')})}\n\n"
-
                         conversation.append({
                             "role": "tool",
                             "content": json.dumps(result, ensure_ascii=False),
