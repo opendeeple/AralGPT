@@ -1,7 +1,8 @@
 """Sub-agent implementations for QwenChat.
 
-run_search_agent  — runs 1–3 lex.uz searches with keyword variations, filters
-                    for relevance, returns top 2–3 most relevant documents.
+run_search_agent  — category-based AI search: LLM picks relevant lex.uz categories
+                    and a keyword, searches in parallel, then LLM reads all result
+                    metadata to select the top 2–3 most relevant documents.
 run_read_agent    — fetches the full document in ONE HTTP call, then makes ONE
                     Ollama call to write a focused summary.
 execute_agent_tool — dispatcher called from main.py's tool loop.
@@ -37,47 +38,67 @@ _READ_AGENT_SYSTEM = (_PROMPTS / "read_agent.md").read_text()
 # total fits within qwen3.5:9b's 32768 context window.
 MAX_TEXT_CHARS = 40_000
 
-# Prompt for keyword-variation generation (single LLM call, no tool use).
-_KEYWORD_SYSTEM = """\
-You are a search query generator for lex.uz — the official Uzbek legal database.
 
-Given a legal question, generate exactly 4 short Uzbek Latin keyword queries (1–3 words each).
-Output ONLY a JSON array of strings, NOTHING ELSE:
-["query1", "query2", "query3", "query4"]
+# Prompt for Phase 1: LLM selects relevant lex.uz categories + keyword.
+_CATEGORY_SYSTEM = """\
+You are a search classifier for lex.uz — Uzbekistan's official legal database.
 
-STRICT RULES:
-- Uzbek Latin ONLY (never Cyrillic, Russian, English)
-- Each query: 1–3 words, NO full sentences, NO question words (necha, qancha, qanday, bormi)
-- Write official legal terminology — not the user's casual wording
-- FIRST query: name the primary law or code governing this topic
-- Remaining 3: different angles — base noun, official synonym, specific provision
-- Each query must be distinct — never repeat the same stem twice
-- Spell every word correctly — no typos
+Given a legal question, output ONLY a JSON object — no other text, no markdown:
+{"categories": [list of fform_id ints], "keyword": "1-3 Uzbek Latin words"}
 
-EXAMPLES:
+Available document categories:
+  3964 = Kodeks        — comprehensive legal codes (Mehnat, Oila, Jinoyat, Soliq, Fuqarolik, Yer...)
+  3968 = Qonun         — parliamentary laws on specific topics
+  3972 = Qaror         — Cabinet of Ministers resolutions; rates, tariffs, procedures
+  3973 = Farmon        — Presidential decrees; major state programs
+  588  = Farmoyish     — Presidential orders (lower than Farmon)
+  486  = Buyruq        — ministerial / agency orders
+  487  = Nizom         — regulations, charters, statutes of institutions
+  4131 = Konstitutsiya — Constitution; fundamental rights and state structure
+
+Rules:
+  - Choose 1-3 most relevant categories only; do NOT include all
+  - Always include 3964 (Kodeks) if the topic relates to: labor, family, criminal, tax, civil, land
+  - Always include 3968 (Qonun) if the question asks about a specific right or law
+  - keyword: 1-3 words, Uzbek Latin, official legal term, no sentences, no question words
+
+Examples:
   "mehnat ta'tili necha kun?"
-  → ["Mehnat kodeksi ta'til", "yillik asosiy ta'til", "ta'til muddati", "ta'til davomiyligi"]
+  -> {"categories": [3964], "keyword": "mehnat ta'tili"}
 
   "pensiya yoshi qancha?"
-  → ["davlat pensiya ta'minoti qonuni", "qarilik pensiyasi yoshi", "pensiya yoshi chegarasi", "pensiya ta'minoti"]
+  -> {"categories": [3964, 3968], "keyword": "pensiya ta'minoti"}
 
-  "nikoh yoshiga chegara bormi?"
-  → ["Oila kodeksi nikoh", "nikoh yoshi chegarasi", "nikoh shartlari", "nikoh tuzish tartibi"]
+  "import boji qancha?"
+  -> {"categories": [3972, 3968], "keyword": "bojxona tarif"}
 
-  "minimal ish haqi qancha?"
-  → ["eng kam ish haqi miqdori", "ish haqi miqdori", "mehnat haqi", "maosh chegara"]
+  "pora uchun jazo?"
+  -> {"categories": [3964], "keyword": "pora jinoyat"}
 
-  "QQS stavkasi qancha?"
-  → ["Soliq kodeksi", "qo'shilgan qiymat solig'i stavkasi", "soliq stavkasi foiz", "QQS qonuni"]
+  "davlat korxonasida xodimlar soni?"
+  -> {"categories": [3972, 486], "keyword": "shtat birligi"}
 
-  "daromad solig'i necha foiz?"
-  → ["Soliq kodeksi daromad solig'i", "jismoniy shaxs solig'i stavkasi", "daromad solig'i foiz", "soliq stavkasi"]
+  "Konstitutsiya qachon qabul qilingan?"
+  -> {"categories": [4131], "keyword": "Konstitutsiya"}\
+"""
 
-  "maktabga necha yoshdan borish mumkin?"
-  → ["ta'lim to'g'risidagi qonun", "maktab qabul yoshi", "umumiy o'rta ta'lim", "ta'lim yoshi chegarasi"]
 
-  "pora berish uchun jazo?"
-  → ["Jinoyat kodeksi pora", "pora berish jazosi", "korrupsiya jinoyati", "poraxo'rlik jazo"]\
+# Prompt for Phase 3: LLM reads all result metadata and selects the best documents.
+_METADATA_FILTER_SYSTEM = """\
+You are a legal document selector for lex.uz — Uzbekistan's official legal database.
+
+You will be given a list of search result documents (each with a doc_id, title, and document type).
+Select the 2-3 document IDs most likely to directly answer the user's question.
+
+Output ONLY a JSON array of doc_id strings — no other text, no markdown:
+["doc_id_1", "doc_id_2"]
+
+Rules:
+  - Prefer base laws and codes over amendments or supplements
+  - Prefer documents whose title directly mentions the topic
+  - If a Kodeks appears relevant (e.g. Mehnat kodeksi for labor questions), always include it
+  - Avoid documents that look like single-article amendments (titles with "o'zgartirish", "qo'shimcha")
+  - Return at most 3 doc_ids, minimum 1\
 """
 
 
@@ -112,27 +133,9 @@ async def _ollama_chat(
         return {"role": "assistant", "content": f"(sub-agent error: {exc})", "tool_calls": []}
 
 
-# Build from ordinals to avoid editor/LLM curly-quote substitution of ASCII ‘
-# U+02BC = ʼ  MODIFIER LETTER APOSTROPHE (official Uzbek Latin apostrophe)
-# U+02BB = ʻ  MODIFIER LETTER TURNED COMMA (used for oʻ and gʻ in lex.uz output)
-# U+0027 = ‘  ASCII apostrophe
-# U+2018/U+2019 = ‘’ curly single quotes
-_APOS_RE = re.compile("[" + "".join(chr(c) for c in (0x02BB, 0x02BC, 0x0027, 0x2018, 0x2019)) + "]")
-
-
-def _apos_free(text: str) -> str:
-    """Remove all apostrophe variants for keyword matching.
-
-    lex.uz uses U+02BC (ʼ); queries may use ASCII U+0027 or curly quotes.
-    Removing all lets ta’til match taʼtil, taʼtillar, taʼtilining, etc.
-    """
-    return _APOS_RE.sub("", text)
-
-
 _EMBED_MODEL = "nomic-embed-text"
-_EMBED_BATCH = 64    # texts per Ollama /api/embed call (~1.3s per batch on CPU)
-_MAX_CHUNKS = 128    # max chunks to embed: 2 batches × 1.3s ≈ 2.5s overhead
-                     # covers ~30% of Mehnat kodeksi, ~15% of Soliq kodeksi (1.28M chars)
+_EMBED_BATCH = 128   # texts per Ollama /api/embed call
+_MAX_CHUNKS = 384    # max chunks to embed: covers ~768K chars (~60% of Soliq kodeksi)
 
 
 async def _embed_batch(texts: list[str]) -> list[list[float]]:
@@ -172,14 +175,14 @@ async def _extract_relevant_sections(full_text: str, query: str, max_chars: int)
     - Select top-K chunks by cosine similarity until max_chars budget is filled.
 
     This replaces keyword IDF + hardcoded synonyms entirely. The embedding model
-    handles all vocabulary variations automatically — "QQS" ↔ "Qo’shilgan qiymat
-    solig’i", "minimal" ↔ "eng kam", "muddati" ↔ "davomiyligi", and any other
+    handles all vocabulary variations automatically — "QQS" <-> "Qo'shilgan qiymat
+    solig'i", "minimal" <-> "eng kam", "muddati" <-> "davomiyligi", and any other
     mismatch — without any language-specific rules.
     """
     if len(full_text) <= max_chars:
         return full_text
 
-    PREFIX_CHARS = min(8_000, max_chars // 2)
+    PREFIX_CHARS = min(12_000, max_chars // 3)
     prefix = full_text[:PREFIX_CHARS]
     body = full_text[PREFIX_CHARS:]
     body_budget = max_chars - PREFIX_CHARS
@@ -256,209 +259,112 @@ def _parse_json_list(text: str) -> list | None:
             return None
 
 
-_TITLE_STOPWORDS = {
-    "necha", "qancha", "haqida", "bormi", "va", "bu", "bor", "yoq",
-    "kun", "yil", "uchun", "bilan", "dan", "ga", "da", "ni", "ning",
-    "ham", "esa", "lekin", "yoki", "deb", "degan", "qilib",
-}
+def _parse_json_object(text: str) -> dict | None:
+    """Extract a JSON object from LLM response text (handles ```json fences)."""
+    m = re.search(r"```(?:json)?\s*(\{.*?\})\s*```", text, re.DOTALL)
+    if not m:
+        m = re.search(r"(\{[^{}]*\})", text, re.DOTALL)
+    if not m:
+        return None
+    raw = m.group(1)
+    try:
+        return json.loads(raw)
+    except json.JSONDecodeError:
+        cleaned = re.sub(r",(\s*[}\]])", r"\1", raw)
+        try:
+            return json.loads(cleaned)
+        except json.JSONDecodeError:
+            return None
 
 
-# Titles containing these fragments indicate amendments/supplements to existing laws.
-# All entries use apos-free Uzbek Latin (no ʻ/ʼ) to match _apos_free(title.lower()).
-_AMENDMENT_MARKERS = {
-    "ozgartirish", "qoshimcha", "uzgartirish", "muddatini", "tartibini",
-    "boyicha ozgartirish", "kiritish togrisida",
-}
-
-
-async def _get_keyword_variations(query: str, user_question: str) -> list[str]:
-    """LLM generates 4 Uzbek Latin keyword variations (single call, no tool use)."""
+async def _select_category_and_keyword(user_question: str) -> tuple[list[int], str]:
+    """LLM selects relevant lex.uz categories and a search keyword for the user question."""
     msg = await _ollama_chat(
-        _KEYWORD_SYSTEM,
-        [{"role": "user", "content": f"Question: {user_question}\nInitial query: {query}"}],
+        _CATEGORY_SYSTEM,
+        [{"role": "user", "content": user_question}],
         num_ctx=4096,
         timeout=60,
     )
     content = msg.get("content", "") or ""
-    variations = _parse_json_list(content)
-    if variations and isinstance(variations, list) and all(isinstance(v, str) for v in variations):
-        return [v.strip() for v in variations if v.strip()][:4]
-    # Fallback: original query + individual words
-    words = [w for w in query.split() if len(w) >= 3]
-    return list(dict.fromkeys([query] + words))[:4]
+    parsed = _parse_json_object(content)
+    if (
+        parsed
+        and isinstance(parsed.get("categories"), list)
+        and isinstance(parsed.get("keyword"), str)
+        and parsed["categories"]
+        and parsed["keyword"].strip()
+    ):
+        categories = [int(c) for c in parsed["categories"] if str(c).lstrip("-").isdigit()]
+        return categories, parsed["keyword"].strip()
+    # Fallback: Kodeks + Qonun, first content words as keyword
+    words = re.findall(r"[a-zA-Zʻʼ']{3,}", user_question)
+    keyword = " ".join(words[:2]) if words else user_question[:30]
+    return [3964, 3968], keyword
 
 
-def _extract_title_keywords(query: str, user_question: str) -> set[str]:
-    """Extract 5-char stem prefixes from query+question for title relevance scoring.
-
-    Uzbek is agglutinative: 'ta'til' appears as 'ta'tillar', 'ta'tildan', etc.
-    5-char stems let us match all inflected forms without a morphological analyser.
-    """
-    combined = _apos_free((query + " " + user_question).lower())
-    words = re.findall(r"[a-zA-Z]{3,}", combined)
-    # Use 5-char stem prefix; keep full word if shorter than 5
-    return {(w[:5] if len(w) >= 5 else w) for w in words if w not in _TITLE_STOPWORDS}
-
-
-def _kw_in_title(kw: str, t: str) -> bool:
-    """Check whether keyword kw appears in apos-free lowercased title t.
-
-    Uzbek is agglutinative: short stems like "ish" (work) appear inside longer
-    words such as "kiritilishi" (insertion) and "haqi" appears inside "haqida"
-    (about). Using plain substring matching would produce false positives for
-    these common suffixes.
-
-    Strategy:
-    – Short keywords (≤4 chars): require a word boundary on BOTH sides.
-      This prevents "ish" matching "kiritilishi" or "haqi" matching "haqida".
-    – Longer stems (≥5 chars, e.g. "mehna", "tatil"): plain substring is fine
-      because a 5-char stem is specific enough not to appear spuriously.
-    """
-    if len(kw) >= 5:
-        return kw in t
-    return bool(re.search(r"(?<![a-z])" + re.escape(kw) + r"(?![a-z])", t))
-
-
-def _score_title(title: str, keywords: set[str]) -> int:
-    """Score a document title by keyword overlap.
-
-    Rules (in priority order):
-    1. +1 per query keyword stem found in the title (see _kw_in_title).
-    2. +2 if the title mentions a named legal code ("kodeksi") that the
-       query also references — this lifts the base law above its amendments.
-    3. -2 if the title appears to be an amendment/supplement to an existing
-       law (contains "o'zgartirish", "qo'shimcha", etc.) to avoid reading
-       a single-article amendment instead of the authoritative primary code.
-    """
-    t = _apos_free(title.lower())
-    score = sum(1 for kw in keywords if _kw_in_title(kw, t))
-    # Bonus: title is a primary legal code and we're searching for it
-    if "kodek" in keywords and "kodek" in t:
-        score += 2
-    # Penalty: title looks like an amendment
-    if any(m in t for m in _AMENDMENT_MARKERS):
-        score -= 2
-    return score
-
-
-_FFORM_KODEKS = 3964  # lex.uz: Kodeks (legal code)
-_FFORM_QONUN = 3968   # lex.uz: Qonun (law)
-
-
-def _first_two_words(text: str) -> str:
-    """Extract the first two content words from a user question, preserving apostrophes.
-
-    Apostrophes are preserved so lex.uz can match Uzbek words like "ta'tili" → "taʼtili".
-    Stopwords (necha, qancha, bormi, …) are filtered out.
-    """
-    words = re.findall(r"[a-zA-Zʼ']{3,}", text.lower())
-    selected = []
-    for w in words:
-        if _apos_free(w) not in _TITLE_STOPWORDS:
-            selected.append(w)
-        if len(selected) == 2:
-            break
-    return " ".join(selected)
-
-
-def _doc_rank_score(doc: dict, title_kws: set[str], primary_law_ids: set[str]) -> float:
-    """Composite ranking score for a search result document.
-
-    title_score: keyword overlap with query/question stems (see _score_title).
-    form_bonus:  applied when the doc was returned by a Kodeks/Qonun form-filtered
-                 search (primary legislation, not a date-sorted amendment):
-                   +3.0  if the title already has ≥1 keyword match (high confidence)
-                   +1.5  if the title has no keyword match (weak signal; still likely
-                         relevant because the specific filtered query surfaced it)
-                 This split ensures:
-                 • Old/off-topic docs surfaced by a broad filtered query (0 title match)
-                   don't outscore a recent decree that happens to match 2 title words.
-                 • A well-matched base law (like Mehnat kodeksi for "mehnat ta'tili")
-                   still receives a strong boost.
-    """
-    ts = _score_title(doc["title"], title_kws)
-    if doc["doc_id"] not in primary_law_ids:
-        return float(ts)
-    return ts + (3.0 if ts > 0 else 1.5)
+async def _llm_select_documents(docs: list[dict], user_question: str) -> list[str]:
+    """LLM reads all result titles/types and picks the 2-3 most relevant doc_ids."""
+    if not docs:
+        return []
+    lines = [
+        f"{i}. doc_id={d['doc_id']} | {d['title']} | {d.get('meta', '')}"
+        for i, d in enumerate(docs, 1)
+    ]
+    doc_list = "\n".join(lines)
+    msg = await _ollama_chat(
+        _METADATA_FILTER_SYSTEM,
+        [{"role": "user", "content": f"User question: {user_question}\n\nDocuments:\n{doc_list}"}],
+        num_ctx=8192,
+        timeout=120,
+    )
+    content = msg.get("content", "") or ""
+    selected = _parse_json_list(content)
+    if selected and isinstance(selected, list):
+        return [str(s) for s in selected if s][:3]
+    # Fallback: first 3 docs
+    return [d["doc_id"] for d in docs[:3]]
 
 
 async def run_search_agent(query: str, user_question: str) -> dict:
-    """Search agent — three phases, no LLM for result filtering.
+    """Category-based AI search agent.
 
-    Phase 1 (LLM):    generate 4 Uzbek Latin keyword variations.
-    Phase 2 (Python): parallel searches across all document types automatically:
-        – all variations, pages 1–2 (unfiltered): catches Farmon, Qaror, recent decrees.
-        – first-two-words + Kodeks filter: surfaces base codes (Mehnat, Oila, Jinoyat…).
-        – first-two-words + "qonuni fuqaro" + Qonun filter: surfaces citizen laws.
-        – LLM's primary_var + Qonun filter: bridges vocabulary gaps (maktab→ta'lim).
-    Phase 3 (Python): score all collected docs with _doc_rank_score and return top 3.
+    Phase 1 (LLM):    select relevant lex.uz categories + a search keyword.
+    Phase 2 (Python): parallel searches — one unfiltered + one per selected category.
+    Phase 3 (LLM):    read all result metadata, pick 2-3 best doc_ids.
     """
-    # Phase 1: LLM generates keyword variations
-    llm_vars = await _get_keyword_variations(query, user_question)
-    base_words = [w for w in re.findall(r"[a-zA-Z']{3,}", query) if len(w) >= 3]
-    variations = list(dict.fromkeys([query] + base_words + llm_vars))[:5]
+    # Phase 1: LLM picks categories + keyword
+    categories, keyword = await _select_category_and_keyword(user_question)
 
-    fw = _first_two_words(user_question)
-    primary_var = llm_vars[0] if llm_vars else fw
-
-    # Phase 2: parallel search across all document types.
-    # Unfiltered (date-sorted) catches recent decrees (Farmon, Qaror) and amendments.
-    unfiltered_searches = [
-        search_lex_uz(query=v, limit=10, page=page)
-        for v in variations
-        for page in (1, 2)
-    ]
-    # Form-filtered searches surface primary legislation that lex.uz buries by date.
-    # fw + Kodeks → base codes (Mehnat kodeksi, Oila kodeksi, …)
-    # fw + "qonuni fuqaro" + Qonun → citizen-rights laws (pension law, income tax law, …)
-    #   "fuqaro" in query ensures lex.uz ranks "Fuqarolarning..." laws higher,
-    #   discriminating them from narrower special laws (military pension, etc.)
-    # primary_var + Qonun → LLM's semantic first variation bridges vocabulary gaps:
-    #   "maktab" user word → LLM generates "ta'lim qonuni" → finds Ta'lim to'g'risida
-    filtered_searches = [
-        search_lex_uz(fw, limit=10, fform_id=_FFORM_KODEKS),
-        search_lex_uz(f"{fw} qonuni fuqaro", limit=10, fform_id=_FFORM_QONUN),
-        search_lex_uz(primary_var, limit=10, fform_id=_FFORM_QONUN),
-    ]
-
-    all_raw, filtered_raw = await asyncio.gather(
-        asyncio.gather(*unfiltered_searches, return_exceptions=True),
-        asyncio.gather(*filtered_searches, return_exceptions=True),
-    )
+    # Phase 2: parallel searches — always unfiltered, plus one per selected category
+    searches = [search_lex_uz(keyword, limit=20)]
+    for cat_id in categories:
+        searches.append(search_lex_uz(keyword, limit=20, fform_id=cat_id))
+    all_raw = await asyncio.gather(*searches, return_exceptions=True)
 
     all_docs: dict[str, dict] = {}
-    primary_law_ids: set[str] = set()   # doc_ids that came from Kodeks/Qonun search
-    max_total_found = 0
-
+    total_found = 0
     for raw in all_raw:
         if isinstance(raw, Exception):
             continue
-        if raw.get("total_found", 0) > max_total_found:
-            max_total_found = raw["total_found"]
+        total_found = max(total_found, raw.get("total_found", 0))
         for doc in raw.get("results", []):
             all_docs.setdefault(doc["doc_id"], doc)
 
-    for raw in filtered_raw:
-        if isinstance(raw, Exception):
-            continue
-        for doc in raw.get("results", []):
-            all_docs.setdefault(doc["doc_id"], doc)
-            primary_law_ids.add(doc["doc_id"])
+    if not all_docs:
+        return {"query": keyword, "total_found": 0, "returned": 0, "results": []}
 
-    # Phase 3: rank by composite score (title match + form bonus).
-    title_kws = _extract_title_keywords(query, user_question)
-    ranked = sorted(
-        all_docs.values(),
-        key=lambda d: _doc_rank_score(d, title_kws, primary_law_ids),
-        reverse=True,
-    )
-    top = ranked[:3]
+    # Phase 3: LLM reads all metadata, picks 2-3 best docs
+    selected_ids = await _llm_select_documents(list(all_docs.values()), user_question)
+    selected = [all_docs[did] for did in selected_ids if did in all_docs][:3]
+
+    if not selected:
+        selected = list(all_docs.values())[:3]
 
     return {
-        "query": query,
-        "total_found": max_total_found,
-        "returned": len(top),
-        "results": top,
+        "query": keyword,
+        "total_found": total_found,
+        "returned": len(selected),
+        "results": selected,
     }
 
 

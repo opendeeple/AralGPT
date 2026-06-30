@@ -4,11 +4,16 @@ from bs4 import BeautifulSoup
 
 BASE_URL = "https://lex.uz"
 
-# Supported document type filters (lex.uz fform_id values).
-# Add more here as needed; only types listed are exposed to the frontend.
+# Supported document type filters (lex.uz fform_id values from f_by_form select).
 DOC_TYPES: dict[int, str] = {
-    4131: "Konstitutsiya",
     3964: "Kodeks",
+    3968: "Qonun",
+    3972: "Qaror",
+    3973: "Farmon",
+    588:  "Farmoyish",
+    486:  "Buyruq",
+    487:  "Nizom",
+    4131: "Konstitutsiya",
 }
 HEADERS = {
     "User-Agent": "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36",
@@ -41,11 +46,6 @@ SEARCH_TOOL = {
                             "Good examples: 'ta\\'til', 'mehnat kodeksi', 'soliq', 'yer kadastri'. "
                             "Bad examples: 'mehnat ta\\'tili haqida qonun bormi' (too long, returns nothing)."
                         ),
-                    },
-                    "limit": {
-                        "type": "integer",
-                        "description": "Maximum number of results to return (1–5). Default is 3.",
-                        "default": 3,
                     },
                 },
                 "required": ["query"],
