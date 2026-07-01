@@ -1,5 +1,6 @@
 import { useRef } from 'react'
 import { Paperclip } from 'lucide-react'
+import { Button } from '@/components/ui/button'
 
 export default function FileUpload({ onFile, disabled }) {
   const inputRef = useRef(null)
@@ -18,18 +19,21 @@ export default function FileUpload({ onFile, disabled }) {
         ref={inputRef}
         type="file"
         accept="image/*"
-        style={{ display: 'none' }}
+        className="hidden"
         onChange={handleChange}
       />
-      <button
-        className="icon-btn"
+      <Button
+        type="button"
+        variant="ghost"
+        size="icon"
+        className="size-7 shrink-0 rounded-full text-muted-foreground hover:text-foreground"
         onClick={() => inputRef.current?.click()}
         disabled={disabled}
         title="Rasm biriktirish"
         aria-label="Rasm biriktirish"
       >
         <Paperclip size={16} />
-      </button>
+      </Button>
     </>
   )
 }

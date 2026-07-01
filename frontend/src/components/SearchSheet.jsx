@@ -1,119 +1,85 @@
-import { useState, useEffect } from 'react'
-import { X, ExternalLink, Loader } from 'lucide-react'
+import { X, ExternalLink } from 'lucide-react'
+import { Dialog as SheetPrimitive } from 'radix-ui'
 import ReactMarkdown from 'react-markdown'
 import remarkGfm from 'remark-gfm'
 import remarkBreaks from 'remark-breaks'
+import { Button } from '@/components/ui/button'
+import { Sheet, SheetContent } from '@/components/ui/sheet'
+import { useMediaQuery } from '@/hooks/use-media-query'
 
-const PAGE_SIZE = 20
+function PanelHeader({ title, count, extHref, onClose }) {
+  return (
+    <div className="flex shrink-0 items-center justify-between gap-3 border-b px-4 py-3.5">
+      <span className="flex-1 truncate text-[0.8125rem] font-medium">{title}</span>
+      {count != null && <span className="shrink-0 text-xs text-muted-foreground">{count}</span>}
+      {extHref && (
+        <a
+          href={extHref}
+          target="_blank"
+          rel="noreferrer"
+          title="Lex.uz da ochish"
+          className="shrink-0 text-muted-foreground hover:text-foreground"
+        >
+          <ExternalLink size={14} />
+        </a>
+      )}
+      <Button variant="ghost" size="icon-sm" onClick={onClose} title="Yopish" aria-label="Yopish">
+        <X size={16} />
+      </Button>
+    </div>
+  )
+}
 
+// Always shows results the agent already fetched via list_lex_documents —
+// there's no live lex.uz search to fall back to (see /api/search removal).
 function SearchPanel({ query, initialResults, onClose }) {
-  // If the agent already provided filtered results, show them directly — no re-fetch.
-  const agentResults = initialResults && initialResults.length > 0
-  const [results, setResults] = useState(initialResults || [])
-  const [totalFound, setTotalFound] = useState(agentResults ? initialResults.length : 0)
-  const [page, setPage] = useState(1)
-  const [loading, setLoading] = useState(false)
-  const [fetchError, setFetchError] = useState(null)
-
-  useEffect(() => {
-    if (agentResults) return // agent already filtered — skip lex.uz re-fetch
-    if (!query) return
-    fetchPage(query, 1, true)
-  }, []) // eslint-disable-line react-hooks/exhaustive-deps — runs once on mount (key forces remount per query)
-
-  async function fetchPage(q, p, reset = false) {
-    setLoading(true)
-    setFetchError(null)
-    try {
-      const res = await fetch(`/api/search?query=${encodeURIComponent(q)}&page=${p}&limit=${PAGE_SIZE}`)
-      if (!res.ok) throw new Error(res.status)
-      const data = await res.json()
-      const incoming = data.results || []
-      setResults(prev => reset ? incoming : [...prev, ...incoming])
-      setTotalFound(data.total_found || 0)
-    } catch (err) {
-      setFetchError(err.message)
-    } finally {
-      setLoading(false)
-    }
-  }
-
-  function loadMore() {
-    const next = page + 1
-    setPage(next)
-    fetchPage(query, next)
-  }
+  const results = initialResults || []
 
   function handleItemClick(r) {
     window.dispatchEvent(new CustomEvent('open-doc-panel', {
-      detail: { doc_id: r.doc_id, title: r.title }
+      detail: { doc_id: r.doc_id, title: r.title, summary: r.summary }
     }))
   }
 
-  const hasMore = !agentResults && results.length < totalFound
-
   return (
-    <div className="results-panel">
-      <div className="results-panel-header">
-        <span className="results-panel-title">{query}</span>
-        {totalFound > 0 && (
-          <span className="results-panel-count">{totalFound.toLocaleString()} ta</span>
-        )}
-        <button
-          className="results-panel-close"
-          onClick={onClose}
-          title="Yopish"
-          aria-label="Yopish"
-        >
-          <X size={16} />
-        </button>
-      </div>
-
-      <div className="results-panel-body">
-        {loading && results.length === 0 && (
-          <div className="results-loading"><Loader size={16} className="spin" /></div>
-        )}
-
+    <>
+      <PanelHeader
+        title={query}
+        count={results.length > 0 ? `${results.length.toLocaleString()} ta` : null}
+        onClose={onClose}
+      />
+      <div className="flex-1 overflow-y-auto">
         {results.map((r) => (
           <div
             key={r.doc_id}
-            className="results-item"
             role="button"
             tabIndex={0}
             onClick={() => handleItemClick(r)}
             onKeyDown={(e) => { if (e.key === 'Enter' || e.key === ' ') handleItemClick(r) }}
+            className="relative flex cursor-pointer flex-col gap-0.5 border-b px-4 py-3 transition-colors hover:bg-foreground/5"
           >
-            <span className="results-item-title">{r.title}</span>
-            <span className="results-item-meta">
+            <span className="pr-5 text-[0.8rem] leading-snug">{r.title}</span>
+            <span className="text-[0.6875rem] text-muted-foreground">
               {[r.doc_type, r.date, r.reg_num].filter(Boolean).join(' · ')}
             </span>
-            <a href={r.url} target="_blank" rel="noreferrer"
-               className="results-item-ext" title="Lex.uz da ochish"
-               onClick={e => e.stopPropagation()}>
+            <a
+              href={r.url}
+              target="_blank"
+              rel="noreferrer"
+              onClick={(e) => e.stopPropagation()}
+              title="Lex.uz da ochish"
+              className="absolute top-3.5 right-3.5 text-muted-foreground"
+            >
               <ExternalLink size={11} />
             </a>
           </div>
         ))}
 
-        {results.length > 0 && hasMore && (
-          <button className="results-load-more" onClick={loadMore} disabled={loading}>
-            {loading
-              ? <Loader size={13} className="spin" />
-              : `Ko'proq ko'rish (${results.length} / ${totalFound.toLocaleString()})`}
-          </button>
-        )}
-
-        {!loading && results.length === 0 && !fetchError && (
-          <p className="results-empty">Natija topilmadi</p>
-        )}
-
-        {fetchError && !loading && (
-          <p className="results-empty" style={{ color: 'var(--destructive)' }}>
-            Xato: {fetchError}
-          </p>
+        {results.length === 0 && (
+          <p className="p-6 text-center text-[0.8125rem] text-muted-foreground">Natija topilmadi</p>
         )}
       </div>
-    </div>
+    </>
   )
 }
 
@@ -121,41 +87,52 @@ function DocPanel({ doc_id, title, summary, onClose }) {
   const lexUrl = `https://lex.uz/uz/docs/${doc_id}`
 
   return (
-    <div className="results-panel">
-      <div className="results-panel-header">
-        <span className="results-panel-title">{title || doc_id}</span>
-        <a className="results-panel-ext" href={lexUrl} target="_blank" rel="noreferrer" title="Lex.uz da ochish">
-          <ExternalLink size={14} />
-        </a>
-        <button
-          className="results-panel-close"
-          onClick={onClose}
-          title="Yopish"
-          aria-label="Yopish"
-        >
-          <X size={16} />
-        </button>
-      </div>
-
-      <div className="results-panel-body">
+    <>
+      <PanelHeader title={title || doc_id} extHref={lexUrl} onClose={onClose} />
+      <div className="flex-1 overflow-y-auto">
         {summary ? (
-          <div className="doc-summary">
+          <div className="p-5 text-[0.8125rem] leading-[1.7] [&_h1]:mt-3 [&_h1]:mb-1 [&_h1]:text-sm [&_h1]:font-semibold [&_h2]:mt-3 [&_h2]:mb-1 [&_h2]:text-sm [&_h2]:font-semibold [&_h3]:mt-3 [&_h3]:mb-1 [&_h3]:text-sm [&_h3]:font-semibold [&_li]:mb-0.5 [&_ol]:mb-2.5 [&_ol]:pl-5 [&_p]:mb-2.5 [&_strong]:font-semibold [&_ul]:mb-2.5 [&_ul]:pl-5">
             <ReactMarkdown remarkPlugins={[remarkGfm, remarkBreaks]}>
               {summary}
             </ReactMarkdown>
           </div>
         ) : (
-          <p className="results-empty">Xulosa mavjud emas</p>
+          <p className="p-6 text-center text-[0.8125rem] text-muted-foreground">Xulosa mavjud emas</p>
         )}
       </div>
-    </div>
+    </>
   )
 }
 
-export default function SidePanel({ panel, onClose }) {
+export default function SidePanel({ panel, onClose, containerRef }) {
+  const isDesktop = useMediaQuery('(min-width: 768px)')
   if (!panel) return null
-  if (panel.type === 'doc') {
-    return <DocPanel key={panel._id} doc_id={panel.doc_id} title={panel.title} summary={panel.summary} onClose={onClose} />
+
+  const content = panel.type === 'doc'
+    ? <DocPanel key={panel._id} doc_id={panel.doc_id} title={panel.title} summary={panel.summary} onClose={onClose} />
+    : <SearchPanel key={panel._id} query={panel.query} initialResults={panel.results} onClose={onClose} />
+
+  if (isDesktop) {
+    const label = panel.type === 'doc' ? (panel.title || panel.doc_id) : panel.query
+    return (
+      <Sheet open modal={false} onOpenChange={(open) => { if (!open) onClose() }}>
+        <SheetPrimitive.Portal container={containerRef?.current}>
+          <SheetPrimitive.Content
+            aria-label={label}
+            className="flex w-[clamp(360px,38vw,560px)] shrink-0 flex-col overflow-hidden border-l bg-card outline-none"
+          >
+            {content}
+          </SheetPrimitive.Content>
+        </SheetPrimitive.Portal>
+      </Sheet>
+    )
   }
-  return <SearchPanel key={panel._id} query={panel.query} initialResults={panel.results} onClose={onClose} />
+
+  return (
+    <Sheet open onOpenChange={(open) => { if (!open) onClose() }}>
+      <SheetContent side="right" showCloseButton={false} className="w-full gap-0 p-0 sm:max-w-sm">
+        {content}
+      </SheetContent>
+    </Sheet>
+  )
 }

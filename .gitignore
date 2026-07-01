@@ -40,3 +40,9 @@ Thumbs.db
 
 # Claude
 .claude/
+
+# Vector store (built by backend/ingest_lex.py)
+backend/chroma_db/
+
+# Local test fixtures (not part of the project)
+/samples/

@@ -1,224 +1,143 @@
 """
-Lex agent — iterative list+read orchestrator.
+Lex agent — RAG retrieval + single synthesis turn.
 
 Receives (query, date) from the main agent.
-Runs its own Ollama streaming loop with list_lex_documents and read_lex tools.
+Embeds the query, pulls top-K articles above the score threshold from the
+ChromaDB store (built by ingest_lex.py), and streams one synthesis call
+grounded in those articles.
 Yields SSE bytes that bubble up through the main agent to the frontend.
 Terminates with a special {"type": "lex_done", "text": "..."} event.
 """
 
-import json
-import re
+import logging
 from pathlib import Path
 from typing import AsyncGenerator
 
-from agents._ollama import StreamEvent, call_chat, parse_tool_calls, stream_chat
-from agents.read_agent import run_read
-from lex_tools import search_lex_uz
+from agents._ollama import NUM_CTX, call_chat, sse_bytes, stream_chat
+from lex_rag import search_articles
 from settings import settings
+
+logger = logging.getLogger(__name__)
 
 _SYSTEM = (Path(__file__).parent.parent / "prompts" / "lex-system.md").read_text()
 
-_CATEGORY_FFORM = {
-    "Konstitutsiya": 4131,
-    "Kodekslar": 3964,
-}
+_NOT_FOUND = (
+    "Lex.uz bazasidan ushbu so'rov bo'yicha tegishli moddalar topilmadi. / "
+    "По данному запросу релевантные статьи в базе lex.uz не найдены."
+)
 
-_CATEGORY_KEYWORD = {
-    "Konstitutsiya": "Konstitutsiya",
-    "Kodekslar": "kodeks",
-}
-
-_TOOLS = [
-    {
-        "type": "function",
-        "function": {
-            "name": "list_lex_documents",
-            "description": (
-                "List documents from a lex.uz legal category. "
-                "Returns document titles and doc_ids. Use limit and page to paginate."
-            ),
-            "parameters": {
-                "type": "object",
-                "properties": {
-                    "type": {
-                        "type": "string",
-                        "enum": ["Konstitutsiya", "Kodekslar"],
-                        "description": (
-                            "Category to list: "
-                            "'Konstitutsiya' — Constitution of Uzbekistan (fundamental rights, state structure, citizenship); "
-                            "'Kodekslar' — all codes: Labor, Criminal, Tax, Civil, Family, Land, Customs, Administrative and others."
-                        ),
-                    },
-                    "limit": {
-                        "type": "integer",
-                        "description": "Number of documents per page (default 20, max 20)",
-                    },
-                    "page": {
-                        "type": "integer",
-                        "description": "Page number, starting from 1",
-                    },
-                },
-                "required": ["type"],
-            },
-        },
-    },
-    {
-        "type": "function",
-        "function": {
-            "name": "read_lex",
-            "description": (
-                "Read a specific document from lex.uz and extract relevant articles. "
-                "Use the numeric doc_id from list_lex_documents results."
-            ),
-            "parameters": {
-                "type": "object",
-                "properties": {
-                    "id": {
-                        "type": "string",
-                        "description": "Document identifier from list_lex_documents results (numeric string, e.g. '492364')",
-                    },
-                    "query": {
-                        "type": "string",
-                        "description": "What to extract from the document — in Uzbek",
-                    },
-                },
-                "required": ["id", "query"],
-            },
-        },
-    },
-]
-
-_MAX_ITERATIONS = 5
+# Cap on total article text injected into the synthesis context
+_MAX_CONTEXT_CHARS = 24_000
 
 
-def _sse(data: dict) -> bytes:
-    return f"data: {json.dumps(data, ensure_ascii=False)}\n\n".encode()
+def _result_row(hit: dict) -> dict:
+    """Shape a retrieval hit like a list_lex_documents row so SearchSheet renders it."""
+    article = hit.get("article")
+    title = hit["doc_title"]
+    if article:
+        title = f"{title} — {article}-modda"
+    return {
+        "doc_id": hit["doc_id"],
+        "title": title,
+        "date": hit.get("date", ""),
+        "doc_type": hit.get("article_title") or "modda",
+        "reg_num": "",
+        "status": hit.get("status", ""),
+        "url": hit.get("url", ""),
+        "score": hit["score"],
+        # Full article text — shown in the doc panel when the row is clicked
+        "summary": hit["text"],
+        # Structured citation fields — consumed by articles.build_articles
+        "doc_title": hit["doc_title"],
+        "article": hit.get("article", ""),
+        "article_title": hit.get("article_title", ""),
+    }
+
+
+def _build_context(query: str, date: str, hits: list[dict]) -> str:
+    blocks = []
+    used = 0
+    for i, hit in enumerate(hits, 1):
+        text = hit["text"]
+        if used + len(text) > _MAX_CONTEXT_CHARS:
+            text = text[: max(0, _MAX_CONTEXT_CHARS - used)]
+            if not text:
+                break
+        used += len(text)
+        article = hit.get("article")
+        label = f"{article}-modda. {hit.get('article_title', '')}".strip(". ") if article else "muqaddima"
+        blocks.append(f"[{i}] {hit['doc_title']}, {label} ({hit.get('url', '')})\n{text}")
+    return (
+        f"query: {query}\ndate: {date}\n\nRetrieved articles:\n\n" + "\n\n---\n\n".join(blocks)
+    )
 
 
 async def run_lex_agent(query: str, date: str) -> AsyncGenerator[bytes, None]:
     """
-    Stream the lex agent loop.
+    Stream the lex RAG turn.
 
     Yields SSE bytes (token, thinking, tool_start, tool_result) for the frontend.
     The final event is {"type": "lex_done", "text": "<synthesis>"} — consumed
     by the main agent to inject as the lex tool result.
     """
-    conversation: list[dict] = [
-        {"role": "user", "content": f"query: {json.dumps(query)}\ndate: {json.dumps(date)}"}
+    yield sse_bytes({
+        "type": "tool_start",
+        "name": "search_lex_articles",
+        "args": {"query": query, "date": date},
+    })
+
+    error = None
+    try:
+        hits = await search_articles(query, date=date)
+    except Exception as exc:
+        logger.exception("lex retrieval failed")
+        hits, error = [], str(exc)
+
+    yield sse_bytes({
+        "type": "tool_result",
+        "name": "search_lex_articles",
+        "total_found": len(hits),
+        "returned": len(hits),
+        "results": [_result_row(h) for h in hits],
+        "date_filter": date or None,
+        "error": error,
+    })
+
+    if not hits:
+        yield sse_bytes({"type": "lex_done", "text": _NOT_FOUND})
+        return
+
+    user_msg = _build_context(query, date, hits)
+    messages = [
+        {"role": "system", "content": _SYSTEM},
+        {"role": "user", "content": user_msg},
     ]
 
-    final_text = ""
+    full_content = ""
+    async for event in stream_chat(
+        native_url=settings.ollama_native_url,
+        model=settings.lex_model,
+        messages=messages,
+        num_ctx=NUM_CTX,
+        think=False,
+    ):
+        if event.type == "token":
+            yield sse_bytes({"type": "token", "text": event.text})
+        elif event.type == "thinking":
+            yield sse_bytes({"type": "thinking", "text": event.text})
+        elif event.type == "error":
+            yield sse_bytes({"type": "error", "error": event.text})
+        elif event.type == "done":
+            full_content = event.content
 
-    for _iteration in range(_MAX_ITERATIONS):
-        full_content = ""
-        tool_calls_raw: list = []
-
-        async for event in stream_chat(
-            native_url=settings.ollama_native_url,
-            model=settings.lex_model,
-            messages=[{"role": "system", "content": _SYSTEM}] + conversation,
-            tools=_TOOLS,
-            num_ctx=32768,
-            think=True,
-        ):
-            if event.type == "token":
-                yield _sse({"type": "token", "text": event.text})
-            elif event.type == "thinking":
-                yield _sse({"type": "thinking", "text": event.text})
-            elif event.type == "done":
-                full_content = event.content
-                tool_calls_raw = event.tool_calls
-
-        final_text = full_content
-
-        if not tool_calls_raw:
-            break
-
-        conversation.append({
-            "role": "assistant",
-            "content": full_content,
-            "tool_calls": tool_calls_raw,
-        })
-
-        parsed = parse_tool_calls(tool_calls_raw)
-
-        for name, args in parsed:
-            yield _sse({"type": "tool_start", "name": name, "args": args})
-
-            if name == "list_lex_documents":
-                cat_type = str(args.get("type", "Kodekslar"))
-                limit = int(args.get("limit", 20))
-                page = int(args.get("page", 1))
-                fform_id = _CATEGORY_FFORM.get(cat_type, _CATEGORY_FFORM["Kodekslar"])
-                keyword = _CATEGORY_KEYWORD.get(cat_type, "kodeks")
-
-                result = await search_lex_uz(
-                    query=keyword, limit=limit, page=page, fform_id=fform_id
-                )
-                yield _sse({
-                    "type": "tool_result",
-                    "name": "list_lex_documents",
-                    "total_found": result.get("total_found"),
-                    "returned": result.get("returned") or len(result.get("results", [])),
-                    "results": result.get("results"),
-                    "error": result.get("error"),
-                })
-                conversation.append({
-                    "role": "tool",
-                    "content": json.dumps(result, ensure_ascii=False),
-                })
-
-            elif name == "read_lex":
-                doc_id = str(args.get("id", "")).strip()
-                read_query = str(args.get("query", query))
-                if not re.match(r'^-?\d+$', doc_id):
-                    error_msg = (
-                        f"Error: id='{doc_id}' is not a valid document identifier. "
-                        "Use the numeric doc_id from list_lex_documents results "
-                        "(e.g. '492364' or '-6257288')."
-                    )
-                    yield _sse({"type": "tool_result", "name": "read_lex", "error": error_msg})
-                    conversation.append({
-                        "role": "tool",
-                        "content": json.dumps({"error": error_msg}),
-                    })
-                else:
-                    result = await run_read(doc_id=doc_id, query=read_query)
-                    yield _sse({
-                        "type": "tool_result",
-                        "name": "read_lex",
-                        "title": result.get("title"),
-                        "doc_id": result.get("doc_id"),
-                        "url": result.get("url"),
-                        "summary": result.get("extraction"),
-                        "error": result.get("error"),
-                    })
-                    conversation.append({
-                        "role": "tool",
-                        "content": json.dumps(result, ensure_ascii=False),
-                    })
-
-            else:
-                error_result = {"error": f"Unknown tool: {name}"}
-                yield _sse({"type": "tool_result", "name": name, "error": error_result["error"]})
-                conversation.append({
-                    "role": "tool",
-                    "content": json.dumps(error_result),
-                })
-
-    if not final_text and len(conversation) > 1:
+    if not full_content.strip():
         fallback = await call_chat(
             native_url=settings.ollama_native_url,
             model=settings.lex_model,
-            messages=(
-                [{"role": "system", "content": _SYSTEM}]
-                + conversation
-                + [{"role": "user", "content": "Based on the above results, answer the query."}]
-            ),
-            num_ctx=16384,
+            messages=messages,
+            num_ctx=NUM_CTX,
             timeout=120,
         )
-        final_text = fallback.get("content", "") or ""
+        full_content = fallback.get("content", "") or _NOT_FOUND
 
-    yield _sse({"type": "lex_done", "text": final_text})
+    yield sse_bytes({"type": "lex_done", "text": full_content})

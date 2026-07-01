@@ -1,15 +1,23 @@
 """Shared Ollama streaming helper used by all agents."""
 
 import json
+import logging
 from dataclasses import dataclass, field
 from typing import AsyncGenerator
 
 import httpx
 
+logger = logging.getLogger(__name__)
+
+# One shared context size for every chat call. Ollama unloads and reloads the
+# model (~4s) whenever num_ctx differs from the loaded instance, so all call
+# sites must use the same value.
+NUM_CTX = 32768
+
 
 @dataclass
 class StreamEvent:
-    type: str  # "token" | "thinking" | "done"
+    type: str  # "token" | "thinking" | "done" | "error"
     text: str = ""
     # Set only on type="done"
     content: str = ""
@@ -73,7 +81,8 @@ async def stream_chat(
                     if tool_calls:
                         tool_calls_found = tool_calls
     except Exception as exc:
-        yield StreamEvent(type="token", text=f"\n\n(Ollama error: {exc})\n")
+        logger.exception("Ollama stream_chat failed (model=%s)", model)
+        yield StreamEvent(type="error", text=str(exc))
 
     yield StreamEvent(type="done", content=full_content, tool_calls=tool_calls_found)
 
@@ -103,7 +112,12 @@ async def call_chat(
             resp.raise_for_status()
             return resp.json().get("message", {})
     except Exception as exc:
+        logger.exception("Ollama call_chat failed (model=%s)", model)
         return {"role": "assistant", "content": f"(agent error: {exc})", "tool_calls": []}
+
+
+def sse_bytes(data: dict) -> bytes:
+    return f"data: {json.dumps(data, ensure_ascii=False)}\n\n".encode()
 
 
 def parse_tool_calls(tool_calls_raw: list) -> list[tuple[str, dict]]:

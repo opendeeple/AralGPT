@@ -1,5 +1,6 @@
 import { useState, useCallback } from 'react'
 import { uploadFile } from '../services/api'
+import { toastError } from '../lib/toast'
 
 export function useFileUpload() {
   const [media, setMedia] = useState([])
@@ -14,6 +15,7 @@ export function useFileUpload() {
       setMedia((prev) => [...prev, { ...result, _id: crypto.randomUUID() }])
     } catch (err) {
       setError(err.message)
+      toastError(err.message)
     } finally {
       setIsUploading(false)
     }

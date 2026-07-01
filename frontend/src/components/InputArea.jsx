@@ -1,5 +1,8 @@
 import { useState, useRef, useEffect } from 'react'
 import { Send } from 'lucide-react'
+import { Textarea } from '@/components/ui/textarea'
+import { Button } from '@/components/ui/button'
+import { cn } from '@/lib/utils'
 import FileUpload from './FileUpload'
 import MediaPreview from './MediaPreview'
 
@@ -8,6 +11,7 @@ export default function InputArea({
   editText, onEditConsumed, uploadError, onClearUploadError,
 }) {
   const [text, setText] = useState('')
+  const [isDragActive, setIsDragActive] = useState(false)
   const inputRef = useRef(null)
 
   useEffect(() => {
@@ -40,8 +44,18 @@ export default function InputArea({
     }
   }
 
+  function handleDragEnter(e) {
+    e.preventDefault()
+    setIsDragActive(true)
+  }
+
+  function handleDragLeave(e) {
+    if (!e.currentTarget.contains(e.relatedTarget)) setIsDragActive(false)
+  }
+
   function handleDrop(e) {
     e.preventDefault()
+    setIsDragActive(false)
     const file = e.dataTransfer.files?.[0]
     if (file) onFile(file)
   }
@@ -50,39 +64,49 @@ export default function InputArea({
 
   return (
     <div
-      className="input-wrap"
+      className="mx-auto w-full max-w-3xl"
       onDragOver={(e) => e.preventDefault()}
+      onDragEnter={handleDragEnter}
+      onDragLeave={handleDragLeave}
       onDrop={handleDrop}
     >
       <MediaPreview media={media} onRemove={onRemoveMedia} />
       {uploadError && (
-        <p className="upload-error" role="alert">
+        <p className="flex items-center justify-between gap-2 px-2 py-1 text-xs text-destructive" role="alert">
           {uploadError}
-          <button onClick={onClearUploadError} aria-label="Xatoni yopish">&times;</button>
+          <button onClick={onClearUploadError} aria-label="Xatoni yopish" className="px-1 text-base leading-none">
+            &times;
+          </button>
         </p>
       )}
-      <div className="input-pill">
+      <div
+        className={cn(
+          'flex items-center gap-2 rounded-full border bg-muted px-4 py-2 transition-all focus-within:ring-2 focus-within:ring-ring',
+          isDragActive && 'border-primary bg-primary/5'
+        )}
+      >
         <FileUpload onFile={onFile} disabled={isUploading || isStreaming} />
-        <textarea
+        <Textarea
           ref={inputRef}
-          className="text-input"
+          className="max-h-32 min-h-0 flex-1 resize-none overflow-y-auto border-none bg-transparent px-0 py-0 text-sm shadow-none outline-none focus-visible:ring-0 dark:bg-transparent"
           value={text}
           onChange={(e) => setText(e.target.value)}
           onKeyDown={handleKeyDown}
           placeholder={isUploading ? 'Yuklanmoqda…' : 'Savol bering…'}
           rows={1}
         />
-        <button
+        <Button
           type="button"
-          className="send-btn"
+          size="icon"
+          className="size-8 shrink-0 rounded-full"
           onClick={handleSubmit}
           disabled={!canSend}
         >
           {isStreaming
-            ? <span className="spinner" />
+            ? <span className="size-3.5 animate-spin rounded-full border-[1.5px] border-current border-t-transparent" />
             : <Send size={14} />
           }
-        </button>
+        </Button>
       </div>
     </div>
   )

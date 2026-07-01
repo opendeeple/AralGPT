@@ -1,19 +1,13 @@
 import { useState, useCallback } from 'react'
 import { streamChat } from '../services/api'
+import { applySegmentEvent } from './segmentEvents'
+import { toastError } from '../lib/toast'
 
 // Message shape:
 //   user:      { id, role, content (string), media }
 //   assistant: { id, role, segments, thinking, media, isStreaming, isError }
 //
-// segments: Array of TextSeg | LexCallSeg
-//   TextSeg:    { type: 'text', text }
-//   LexCallSeg: { type: 'tool_call', name: 'lex', args, status: 'running'|'done',
-//                 summary, error,
-//                 subSegments: Array of TextSeg | SubCallSeg }
-//   SubCallSeg: { type: 'tool_call', name: 'list_lex_documents'|'read_lex', args, status,
-//                 -- list_lex_documents done: totalFound, returned, results
-//                 -- read_lex done:   title, docId, url, summary
-//                 error }
+// segments — see segmentEvents.js for the shared TextSeg/LexCallSeg/SubCallSeg shape.
 
 function getTextContent(message) {
   if (!message.segments) return message.content || ''
@@ -41,127 +35,27 @@ function toApiMessages(messages) {
 async function streamInto(apiMessages, assistantId, setMessages, setIsStreaming) {
   setIsStreaming(true)
 
-  // Local tracking — must snapshot before each setMessages call so callbacks
-  // see the correct value even if React defers the update.
-  let insideLex = false
-
   try {
     for await (const chunk of streamChat(apiMessages)) {
-      // Update insideLex BEFORE snapshot so the functional update sees the right value
-      if (chunk.type === 'tool_start' && chunk.name === 'lex') insideLex = true
-      if (chunk.type === 'tool_result' && chunk.name === 'lex') insideLex = false
-
-      // Snapshot for the closure
-      const currentlyInsideLex = insideLex
-
       setMessages((prev) =>
         prev.map((m) => {
           if (m.id !== assistantId) return m
 
-          // ── thinking ─────────────────────────────────────────────────────
           if (chunk.type === 'thinking') {
             return { ...m, thinking: (m.thinking || '') + chunk.text }
           }
 
-          // ── token ─────────────────────────────────────────────────────────
-          if (chunk.type === 'token') {
-            if (!currentlyInsideLex) {
-              // Append to last main text segment, or create one
-              const segs = [...m.segments]
-              const last = segs[segs.length - 1]
-              if (last && last.type === 'text') {
-                segs[segs.length - 1] = { ...last, text: last.text + chunk.text }
-              } else {
-                segs.push({ type: 'text', text: chunk.text })
-              }
-              return { ...m, segments: segs }
-            } else {
-              // Append inside the running lex segment's subSegments
-              const segs = [...m.segments]
-              const lexIdx = findLastRunningLex(segs)
-              if (lexIdx === -1) return m
-              const lexSeg = { ...segs[lexIdx] }
-              const subs = [...(lexSeg.subSegments || [])]
-              const lastSub = subs[subs.length - 1]
-              if (lastSub && lastSub.type === 'text') {
-                subs[subs.length - 1] = { ...lastSub, text: lastSub.text + chunk.text }
-              } else {
-                subs.push({ type: 'text', text: chunk.text })
-              }
-              lexSeg.subSegments = subs
-              segs[lexIdx] = lexSeg
-              return { ...m, segments: segs }
-            }
+          if (chunk.type === 'error') {
+            const segs = [...m.segments, { type: 'text', text: `Xato: ${chunk.error}` }]
+            return { ...m, segments: segs, isError: true }
           }
 
-          // ── tool_start ────────────────────────────────────────────────────
-          if (chunk.type === 'tool_start') {
-            if (chunk.name === 'lex') {
-              const segs = [...m.segments]
-              segs.push({
-                type: 'tool_call', name: 'lex',
-                args: chunk.args, status: 'running',
-                summary: null, error: null,
-                subSegments: [],
-              })
-              return { ...m, segments: segs }
-            }
-
-            // list_lex_documents or read_lex — nest inside running lex segment
-            const segs = [...m.segments]
-            const lexIdx = findLastRunningLex(segs)
-            if (lexIdx === -1) {
-              // No running lex block — create one defensively then nest inside it
-              segs.push({
-                type: 'tool_call', name: 'lex',
-                args: {}, status: 'running',
-                summary: null, error: null,
-                subSegments: [{ type: 'tool_call', name: chunk.name, args: chunk.args, status: 'running' }],
-              })
-              return { ...m, segments: segs }
-            }
-            const lexSeg = { ...segs[lexIdx] }
-            const subs = [...(lexSeg.subSegments || [])]
-            subs.push({ type: 'tool_call', name: chunk.name, args: chunk.args, status: 'running' })
-            lexSeg.subSegments = subs
-            segs[lexIdx] = lexSeg
-            return { ...m, segments: segs }
+          if (chunk.type === 'token' || chunk.type === 'tool_start' || chunk.type === 'tool_result') {
+            return { ...m, segments: applySegmentEvent(m.segments, chunk) }
           }
 
-          // ── tool_result ───────────────────────────────────────────────────
-          if (chunk.type === 'tool_result') {
-            if (chunk.name === 'lex') {
-              const segs = [...m.segments]
-              const lexIdx = findLastRunningLex(segs)
-              if (lexIdx !== -1) {
-                segs[lexIdx] = {
-                  ...segs[lexIdx],
-                  status: 'done',
-                  summary: chunk.summary,
-                  error: chunk.error,
-                }
-              }
-              return { ...m, segments: segs }
-            }
-
-            // list_lex_documents or read_lex — update matching sub-segment
-            const segs = [...m.segments]
-            const lexIdx = findLastRunningLex(segs)
-            if (lexIdx === -1) return m
-            const lexSeg = { ...segs[lexIdx] }
-            const subs = [...(lexSeg.subSegments || [])]
-            const subIdx = subs.findLastIndex(
-              s => s.type === 'tool_call' && s.name === chunk.name && s.status === 'running'
-            )
-            if (subIdx !== -1) {
-              const extra = chunk.name === 'list_lex_documents'
-                ? { totalFound: chunk.total_found, returned: chunk.returned, results: chunk.results }
-                : { title: chunk.title, docId: chunk.doc_id, url: chunk.url, summary: chunk.summary }
-              subs[subIdx] = { ...subs[subIdx], status: 'done', error: chunk.error, ...extra }
-            }
-            lexSeg.subSegments = subs
-            segs[lexIdx] = lexSeg
-            return { ...m, segments: segs }
+          if (chunk.type === 'articles') {
+            return { ...m, articles: chunk.items || [] }
           }
 
           return m
@@ -172,10 +66,11 @@ async function streamInto(apiMessages, assistantId, setMessages, setIsStreaming)
     setMessages((prev) =>
       prev.map((m) =>
         m.id === assistantId
-          ? { ...m, segments: [{ type: 'text', text: `Error: ${err.message}` }], isError: true }
+          ? { ...m, segments: [{ type: 'text', text: `Xato: ${err.message}` }], isError: true }
           : m
       )
     )
+    toastError('Javob olishda xatolik yuz berdi')
   } finally {
     setMessages((prev) =>
       prev.map((m) => (m.id === assistantId ? { ...m, isStreaming: false } : m))
@@ -184,25 +79,23 @@ async function streamInto(apiMessages, assistantId, setMessages, setIsStreaming)
   }
 }
 
-function findLastRunningLex(segs) {
-  for (let i = segs.length - 1; i >= 0; i--) {
-    if (segs[i].type === 'tool_call' && segs[i].name === 'lex' && segs[i].status === 'running') {
-      return i
-    }
-  }
-  return -1
-}
-
 function makeAssistantMsg(id) {
   return {
     id,
     role: 'assistant',
     segments: [],
     thinking: '',
+    articles: [],
     media: [],
     isStreaming: true,
     isError: false,
+    createdAt: Date.now(),
   }
+}
+
+function formatTime(ts) {
+  const d = new Date(ts)
+  return `${String(d.getHours()).padStart(2, '0')}:${String(d.getMinutes()).padStart(2, '0')}`
 }
 
 export function useChat() {
@@ -212,7 +105,7 @@ export function useChat() {
   const sendMessage = useCallback(
     async (text, media = []) => {
       if (isStreaming) return
-      const userMsg = { id: crypto.randomUUID(), role: 'user', content: text, media }
+      const userMsg = { id: crypto.randomUUID(), role: 'user', content: text, media, createdAt: Date.now() }
       const assistantId = crypto.randomUUID()
       const nextMessages = [...messages, userMsg]
       setMessages([...nextMessages, makeAssistantMsg(assistantId)])
@@ -250,4 +143,4 @@ export function useChat() {
   return { messages, sendMessage, retryMessage, editMessage, isStreaming, clearMessages }
 }
 
-export { getTextContent }
+export { getTextContent, formatTime }

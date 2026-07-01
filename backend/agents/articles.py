@@ -1,0 +1,71 @@
+"""
+Shared legal-article-tag building.
+
+Used by both the main chat agent and EmergencyAI to surface a clean list of
+article citations after a response finishes streaming. No LLM involved: the
+lex agent's retrieval results already carry structured article data, so tags
+are just "retrieved ∩ cited in the final answer".
+"""
+
+import json
+import re
+
+
+def _parse_sse(chunk: bytes) -> dict | None:
+    try:
+        raw = chunk.decode().removeprefix("data: ").strip()
+        return json.loads(raw)
+    except Exception:
+        return None
+
+
+def accumulate_token_text(chunk: bytes, buf: list[str]) -> None:
+    data = _parse_sse(chunk)
+    if data and data.get("type") == "token":
+        buf.append(data.get("text", ""))
+
+
+def accumulate_lex_hits(chunk: bytes, hits: list[dict]) -> None:
+    """Collect retrieved-article rows from search_lex_articles tool_result events."""
+    data = _parse_sse(chunk)
+    if not data or data.get("type") != "tool_result" or data.get("name") != "search_lex_articles":
+        return
+    seen = {(h.get("doc_id"), h.get("article")) for h in hits}
+    for row in data.get("results") or []:
+        key = (row.get("doc_id"), row.get("article"))
+        if row.get("article") and key not in seen:
+            seen.add(key)
+            hits.append(row)
+
+
+# "217-modda", "60-1-modda" (Uzbek) and "статья 217" / "217-статьи" (Russian)
+_UZ_CITE_RE = re.compile(r"(\d+(?:-\d+)?)\s*-\s*modda", re.IGNORECASE)
+_RU_CITE_RE = re.compile(r"стат(?:ья|ьи|ье|ью|ей|ями)\s*(\d+(?:-\d+)?)|(\d+(?:-\d+)?)\s*-?\s*стат", re.IGNORECASE)
+
+
+def build_articles(final_text: str, hits: list[dict]) -> list[str]:
+    """
+    Build citation tags ("<doc_title>, <N>-modda") from retrieved articles that
+    the final answer actually cites by number, in first-citation order.
+    Deterministic and grounded by construction — invented article numbers
+    can't match a hit, and retrieved-but-unused articles are never tagged.
+    """
+    if not final_text.strip() or not hits:
+        return []
+
+    cited: list[tuple[int, str]] = []
+    for m in _UZ_CITE_RE.finditer(final_text):
+        cited.append((m.start(), m.group(1)))
+    for m in _RU_CITE_RE.finditer(final_text):
+        cited.append((m.start(), m.group(1) or m.group(2)))
+    cited.sort()
+
+    # first-citation position per article number
+    order: dict[str, int] = {}
+    for pos, num in cited:
+        order.setdefault(num, pos)
+
+    tagged = [h for h in hits if h.get("article") in order]
+    tagged.sort(key=lambda h: order[h["article"]])
+
+    return [f"{h['doc_title']}, {h['article']}-modda" for h in tagged]
