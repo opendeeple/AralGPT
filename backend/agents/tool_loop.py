@@ -11,14 +11,17 @@ Does not emit a trailing [DONE] — callers append that themselves.
 
 import asyncio
 import json
+import re
+from datetime import date as _date
 from typing import AsyncGenerator
 
 from agents._ollama import NUM_CTX, call_chat, parse_tool_calls, sse_bytes, stream_chat
 from agents.lex_agent import run_lex_agent
 from settings import settings
 
-_LEX_CALL_TIMEOUT = 240  # seconds — bounds one `lex` tool call (incl. its list+read sub-loop)
+_LEX_CALL_TIMEOUT = 240  # seconds — bounds one `lex` tool call (incl. retrieval + synthesis)
 _GENERATION_TIMEOUT = 180  # seconds — bounds one model generation turn (thinking + content)
+_MAX_LEX_CALLS = 2  # after this many lex results the model must answer, not search again
 
 _TOOLS = [
     {
@@ -69,10 +72,22 @@ async def run_lex_capable_turn(
     Yields SSE bytes: thinking, token, error, and (when tools_enabled) tool_start/tool_result.
     """
     final_text = ""
+    lex_calls = 0
+    user_text = _last_user_text(messages)
+
+    # The model has no clock — without this it hallucinates "today" from its
+    # training data (observed: 2024-12-19) and passes it as the lex date.
+    today = _date.today().isoformat()
+    if messages and messages[0].get("role") == "system" and "Bugungi sana" not in messages[0]["content"]:
+        messages[0]["content"] += f"\n\nBugungi sana / Сегодняшняя дата: {today}."
 
     for _iteration in range(max_iterations):
         full_content = ""
         tool_calls_raw: list = []
+
+        # After _MAX_LEX_CALLS results the model must synthesize an answer from
+        # what it already has — withholding the tool stops search-flailing loops.
+        offer_tools = tools_enabled and lex_calls < _MAX_LEX_CALLS
 
         try:
             async with asyncio.timeout(_GENERATION_TIMEOUT):
@@ -80,7 +95,7 @@ async def run_lex_capable_turn(
                     native_url=settings.ollama_native_url,
                     model=model,
                     messages=messages,
-                    tools=_TOOLS if tools_enabled else None,
+                    tools=_TOOLS if offer_tools else None,
                     num_ctx=NUM_CTX,
                     think=think,
                 ):
@@ -118,15 +133,19 @@ async def run_lex_capable_turn(
                 continue
 
             query = str(args.get("query", ""))
-            date = str(args.get("date", ""))
+            # Format-only normalization (zero-padding) — the model decides the
+            # date itself; it knows today's date from the system prompt.
+            date = _normalize_date(str(args.get("date", "")))
+            args = {**args, "date": date}
 
             yield sse_bytes({"type": "tool_start", "name": "lex", "args": args})
 
+            lex_calls += 1
             lex_text = ""
             timed_out = False
             try:
                 async with asyncio.timeout(_LEX_CALL_TIMEOUT):
-                    async for event_bytes in run_lex_agent(query, date):
+                    async for event_bytes in run_lex_agent(query, date, user_text=user_text):
                         try:
                             raw = event_bytes.decode().removeprefix("data: ").strip()
                             data = json.loads(raw)
@@ -165,6 +184,33 @@ async def run_lex_capable_turn(
         # turn that can actually use the tool result we just fetched.
         final_text = ""
 
+    if not final_text.strip() and tools_enabled and lex_calls == 0 and user_text.strip():
+        # Stall fallback: the model announced a lookup (or reasoned in circles)
+        # but never emitted a tool call NOR an answer. Run one lex retrieval
+        # directly on the raw user question so the final attempt below is
+        # grounded instead of hallucinated.
+        yield sse_bytes({"type": "tool_start", "name": "lex",
+                         "args": {"query": user_text, "date": _fallback_date(user_text)}})
+        lex_text = ""
+        try:
+            async with asyncio.timeout(_LEX_CALL_TIMEOUT):
+                async for event_bytes in run_lex_agent(user_text, _fallback_date(user_text)):
+                    try:
+                        data = json.loads(event_bytes.decode().removeprefix("data: ").strip())
+                    except Exception:
+                        yield event_bytes
+                        continue
+                    if data.get("type") == "lex_done":
+                        lex_text = data.get("text", "")
+                    else:
+                        yield event_bytes
+        except TimeoutError:
+            pass
+        yield sse_bytes({"type": "tool_result", "name": "lex", "summary": lex_text,
+                         "error": None if lex_text else "No result from lex agent"})
+        if lex_text:
+            messages.append({"role": "tool", "content": json.dumps({"result": lex_text}, ensure_ascii=False)})
+
     if not final_text.strip():
         # The model sometimes reasons about answering (or about calling `lex`)
         # without ever emitting content or a tool call. Force one more
@@ -181,3 +227,34 @@ async def run_lex_capable_turn(
         fallback_text = fallback.get("content", "") or ""
         if fallback_text:
             yield sse_bytes({"type": "token", "text": fallback_text})
+
+
+def _normalize_date(s: str) -> str:
+    """Zero-pad 'YYYY-M-D' → 'YYYY-MM-DD'; anything unparseable → today.
+    Prevents a malformed model date from silently disabling the validity filter."""
+    m = re.fullmatch(r"\s*(\d{4})-(\d{1,2})-(\d{1,2})\s*", s or "")
+    if m:
+        return f"{m.group(1)}-{int(m.group(2)):02d}-{int(m.group(3)):02d}"
+    return _date.today().isoformat()
+
+
+def _last_user_text(messages: list[dict]) -> str:
+    """Plain text of the most recent user message (multimodal parts flattened)."""
+    for msg in reversed(messages):
+        if msg.get("role") != "user":
+            continue
+        content = msg.get("content", "")
+        if isinstance(content, str):
+            return content
+        if isinstance(content, list):
+            return " ".join(
+                p.get("text", "") for p in content if isinstance(p, dict) and p.get("type") == "text"
+            )
+    return ""
+
+
+def _fallback_date(_user_text: str) -> str:
+    """Date for the stall fallback's direct lex call — today. (Choosing a
+    historical date is the model's job; the fallback only fires when the model
+    produced nothing at all.)"""
+    return _date.today().isoformat()

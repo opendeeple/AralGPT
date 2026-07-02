@@ -99,7 +99,7 @@ def home():
         rows.append(
             f"<tr><td><a href='/doc/{html.escape(doc_id)}'>{html.escape(m.get('doc_title', doc_id))}</a></td>"
             f"<td>{html.escape(m.get('category', ''))}</td>"
-            f"<td>{html.escape(m.get('date', '') or '—')}</td>"
+            f"<td>{html.escape(m.get('validity', '') or '—')}</td>"
             f"<td>{html.escape(m.get('status', ''))}</td>"
             f"<td>{counts[doc_id]}</td>"
             f"<td><form class='inline' method='post' action='/delete/{html.escape(doc_id)}' "
@@ -113,11 +113,12 @@ def home():
     <h2>Semantik qidiruv</h2>
     <form method="get" action="/search">
       <input type="text" name="q" placeholder="masalan: yillik mehnat ta’tili muddati" required>
+      <input type="date" name="date" title="Shu sanada amalda bo'lgan hujjatlardan qidirish">
       <button>Qidirish</button>
     </form>
     <h2>Hujjatlar</h2>
     <table>
-      <tr><th>Hujjat</th><th>Kategoriya</th><th>Sana</th><th>Holat</th><th>Chunklar</th><th></th></tr>
+      <tr><th>Hujjat</th><th>Kategoriya</th><th>Amal qilish davri</th><th>Holat</th><th>Chunklar</th><th></th></tr>
       {''.join(rows)}
     </table>"""
     return _render("Lex vector store", body)
@@ -155,11 +156,19 @@ def doc_view(doc_id: str):
 
 
 @app.get("/search", response_class=HTMLResponse)
-async def search(q: str = "", k: int = 12):
+async def search(q: str = "", k: int = 12, date: str = ""):
     emb = (await embed_texts([q], timeout=60))[0]
     col = get_collection()
+
+    # Same validity filter as the agent's search_articles: only documents
+    # in force on `date` (repealed editions match historical dates).
+    where = None
+    if re.fullmatch(r"\d{4}-\d{2}-\d{2}", date or ""):
+        d = int(date.replace("-", ""))
+        where = {"$and": [{"date_from_num": {"$lte": d}}, {"date_to_num": {"$gte": d}}]}
+
     res = col.query(
-        query_embeddings=[emb], n_results=k,
+        query_embeddings=[emb], n_results=k, where=where,
         include=["documents", "metadatas", "distances"],
     )
 
@@ -172,16 +181,18 @@ async def search(q: str = "", k: int = 12):
         rows.append(
             f"<tr><td class='score {cls}'>{score:.3f}</td>"
             f"<td><a href='/doc/{html.escape(meta.get('doc_id', ''))}'>{html.escape(meta.get('doc_title', ''))}</a><br>"
-            f"<span class='meta'>{html.escape(label)} {html.escape(meta.get('article_title', ''))}</span></td>"
+            f"<span class='meta'>{html.escape(label)} {html.escape(meta.get('article_title', ''))} · {html.escape(meta.get('validity', ''))}</span></td>"
             f"<td>{html.escape(text[:400])}{'…' if len(text) > 400 else ''}</td></tr>"
         )
 
     body = f"""
     <div class="crumb"><a href="/">← ortga</a></div>
     <h1>Qidiruv: {html.escape(q)}</h1>
-    <p class="meta">threshold = {threshold} — yashil ball undan yuqori (agentga uzatiladi), qizil — filtrlab tashlanadi</p>
+    <p class="meta">threshold = {threshold} — yashil ball undan yuqori (agentga uzatiladi), qizil — filtrlab tashlanadi.
+      Sana berilsa, faqat o'sha sanada amalda bo'lgan hujjatlardan qidiriladi.</p>
     <form method="get" action="/search">
       <input type="text" name="q" value="{html.escape(q)}" required>
+      <input type="date" name="date" value="{html.escape(date)}" title="Shu sanada amalda bo'lgan hujjatlardan qidirish">
       <button>Qidirish</button>
     </form>
     <table style="margin-top:1rem">

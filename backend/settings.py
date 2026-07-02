@@ -13,10 +13,11 @@ class Settings(BaseSettings):
     embed_model: str = "bge-m3"
     chroma_dir: str = str(Path(__file__).parent / "chroma_db")
     chroma_collection: str = "lex_articles"
-    lex_top_k: int = 8
-    # Tuned on bge-m3 cosine scores: relevant hits run 0.59-0.74 (0.49+ for terse
-    # queries like "QQS stavkasi"), off-domain queries peak around 0.44.
-    lex_score_threshold: float = 0.48
+    lex_top_k: int = 12
+    # Tuned on bge-m3 cosine scores AFTER section-hierarchy headers were added
+    # (longer headers shifted the distribution down): topical queries run
+    # 0.46-0.73, off-domain peaks at ~0.44.
+    lex_score_threshold: float = 0.45
 
     class Config:
         env_file = str(Path(__file__).parent / ".env")

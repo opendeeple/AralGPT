@@ -46,40 +46,69 @@ async def search_articles(
     date: str | None = None,
     top_k: int | None = None,
     score_threshold: float | None = None,
+    extra_queries: list[str] | None = None,
 ) -> list[dict]:
     """
     Top-K retrieval with score-threshold filtering.
 
-    Embeds the query, searches the article collection (cosine similarity),
-    keeps only hits scoring >= threshold, and — when `date` is given —
-    only articles from documents in force on that date.
+    Embeds the query (plus optional `extra_queries` variants — e.g. the raw
+    user question alongside the agent's reformulation), searches the article
+    collection (cosine similarity), merges hits by chunk id keeping the best
+    score, keeps only hits scoring >= threshold, and — when `date` is given —
+    only articles from documents whose validity period covers that date
+    (repealed editions match historical dates; current ones match today).
     """
     top_k = top_k or settings.lex_top_k
     threshold = score_threshold if score_threshold is not None else settings.lex_score_threshold
 
-    emb = (await embed_texts([query], timeout=60))[0]
+    queries = [query] + [q for q in (extra_queries or []) if q.strip()]
+    embeddings = await embed_texts(queries, timeout=60)
 
-    clauses: list[dict] = [{"status": {"$ne": "repealed"}}]
+    where = None
     if date and len(date) == 10:
-        clauses.append({"date_num": {"$lte": int(date.replace("-", ""))}})
-    where = {"$and": clauses} if len(clauses) > 1 else clauses[0]
+        d = int(date.replace("-", ""))
+        where = {"$and": [
+            {"date_from_num": {"$lte": d}},
+            # $gt (exclusive): the repeal day belongs to the successor edition —
+            # otherwise both editions match on the shared boundary date.
+            {"date_to_num": {"$gt": d}},  # 99999999 while in force
+        ]}
 
     col = get_collection()
     res = await asyncio.to_thread(
         col.query,
-        query_embeddings=[emb],
+        query_embeddings=embeddings,
         n_results=top_k,
         where=where,
         include=["documents", "metadatas", "distances"],
     )
 
+    # Merge rule: the primary query (the user's own words) is authoritative —
+    # its results are never displaced. Extra variants (model reformulations,
+    # possibly garbled) only FILL remaining capacity, ordered by score.
+    ordered: list[tuple[float, str, dict]] = []
+    seen_keys: set[str] = set()
+    for q_idx in range(len(queries)):
+        pool: list[tuple[float, str, dict]] = []
+        for text, meta, dist in zip(
+            res["documents"][q_idx], res["metadatas"][q_idx], res["distances"][q_idx]
+        ):
+            score = 1.0 - dist  # cosine space: distance = 1 - similarity
+            if score < threshold:
+                continue
+            chunk_key = f"{meta.get('doc_id')}:{meta.get('article')}:{text[:80]}"
+            if chunk_key in seen_keys:
+                continue
+            seen_keys.add(chunk_key)
+            pool.append((score, text, meta))
+        if q_idx > 0:
+            pool = pool[: max(0, top_k - len(ordered))]  # fillers only
+        ordered.extend(pool)
+        if len(ordered) >= top_k and q_idx > 0:
+            break
+
     hits = []
-    for text, meta, dist in zip(
-        res["documents"][0], res["metadatas"][0], res["distances"][0]
-    ):
-        score = 1.0 - dist  # cosine space: distance = 1 - similarity
-        if score < threshold:
-            continue
+    for score, text, meta in ordered[:top_k]:
         hits.append({
             "id": f"{meta.get('doc_id')}:{meta.get('article') or 'preamble'}",
             "score": round(score, 4),
@@ -90,10 +119,11 @@ async def search_articles(
             "article_title": meta.get("article_title", ""),
             "chapter": meta.get("chapter", ""),
             "url": meta.get("url", ""),
-            "date": meta.get("date", ""),
+            "date_from": meta.get("date_from", ""),
+            "date_to": meta.get("date_to", ""),
+            "validity": meta.get("validity", ""),
             "status": meta.get("status", ""),
             "doc_type": meta.get("doc_type", ""),
         })
 
-    hits.sort(key=lambda h: h["score"], reverse=True)
-    return hits
+    return hits  # already RRF-ordered and cut to top_k

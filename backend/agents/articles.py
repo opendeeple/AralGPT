@@ -68,4 +68,12 @@ def build_articles(final_text: str, hits: list[dict]) -> list[str]:
     tagged = [h for h in hits if h.get("article") in order]
     tagged.sort(key=lambda h: order[h["article"]])
 
-    return [f"{h['doc_title']}, {h['article']}-modda" for h in tagged]
+    tags = []
+    for h in tagged:
+        title = h["doc_title"]
+        # Old and new editions share the same title ("Mehnat kodeksi" twice) —
+        # mark repealed editions with their validity years.
+        if h.get("date_to") and h.get("date_from"):
+            title = f"{title} ({h['date_from'][:4]}–{h['date_to'][:4]})"
+        tags.append(f"{title}, {h['article']}-modda")
+    return tags

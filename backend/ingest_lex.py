@@ -16,8 +16,10 @@ chunks are deleted before its fresh ones are upserted.
 
 import argparse
 import asyncio
+import json
 import logging
 import re
+from pathlib import Path
 
 import chromadb
 import httpx
@@ -211,6 +213,32 @@ async def read_lex_uz_document(doc_id: str) -> dict:
     title_tag = soup.find("title")
     title = title_tag.get_text(strip=True) if title_tag else ""
 
+    # Validity dates: docHeader carries the effective-from date; repealed
+    # documents additionally show an act_warning banner with the repeal date.
+    effective_from = ""
+    for item in soup.select(".docHeader__item"):
+        label = item.select_one(".docHeader__item-label")
+        value = item.select_one(".docHeader__item-value")
+        if label and value and "Kuchga kirish" in label.get_text():
+            effective_from = _to_iso(value.get_text(strip=True))
+            break
+
+    repeal_date = ""
+    banner = ""
+    warning = soup.select_one("div.act_warning")
+    if warning:
+        banner = " ".join(warning.get_text(separator=" ", strip=True).split())
+        m = re.search(r"kuchini yo[^\d]*(\d{2}\.\d{2}\.\d{4})", banner, re.IGNORECASE)
+        if m:
+            repeal_date = _to_iso(m.group(1))
+
+    # Revision dates: lex.uz links amended passages to historical snapshots via
+    # ?ONDATE=dd.mm.yyyy — the set of those dates is the doc's revision history
+    # (snapshots exist ONLY at these dates; arbitrary ONDATE values 404).
+    revision_dates = sorted({
+        _to_iso(d) for d in re.findall(r"ONDATE=(\d{2}\.\d{2}\.\d{4})", resp.text)
+    } - {""})
+
     parts = []
     seen: set[str] = set()
     for div in cont.find_all(True, recursive=True):
@@ -232,12 +260,28 @@ async def read_lex_uz_document(doc_id: str) -> dict:
         "url": url,
         "full_text": full_text,
         "total_chars": len(full_text),
+        "effective_from": effective_from,
+        "repeal_date": repeal_date,
+        "banner": banner,
+        "revision_dates": revision_dates,
     }
+
+
+def _to_iso(date_str: str) -> str:
+    """'30.04.2023' → '2023-04-30'; '' on mismatch."""
+    m = re.fullmatch(r"(\d{2})\.(\d{2})\.(\d{4})", date_str.strip())
+    return f"{m.group(3)}-{m.group(2)}-{m.group(1)}" if m else ""
+
+
+def _date_num(iso: str, default: int) -> int:
+    """'2023-04-30' → 20230430; `default` when empty/unknown."""
+    return int(iso.replace("-", "")) if re.fullmatch(r"\d{4}-\d{2}-\d{2}", iso or "") else default
 
 # "1-modda." / "60-1-modda" (inserted articles) at the start of a text block
 _ARTICLE_RE = re.compile(r"^(\d+(?:-\d+)?)\s*-\s*modda\b\.?\s*(.*)", re.IGNORECASE)
 # Chapter/section headings: "I bob", "5-bob", "II bo'lim" ...
-_SECTION_RE = re.compile(r"^(?:[IVXLC]+|\d+)\s*(?:-\s*)?(?:bob|bo[’'ʼ`]lim)\b", re.IGNORECASE)
+# (apostrophe class covers all variants used on lex.uz: ʻ U+02BB, ‘ ’ ' ʼ `)
+_SECTION_RE = re.compile(r"^(?:[IVXLC]+|\d+)\s*(?:-\s*)?(?:bob|bo[ʻ‘’'ʼ`]lim)\b", re.IGNORECASE)
 
 MAX_CHUNK_CHARS = 3500
 OVERLAP = 300
@@ -268,7 +312,8 @@ def split_articles(full_text: str) -> list[dict]:
     Text before the first article header becomes one preamble unit (article="").
     """
     units: list[dict] = []
-    chapter = ""
+    section = ""  # bo'lim — names the tax/institution ("... Qo'shilgan qiymat solig'i")
+    bob = ""      # bob — names the topic within it ("35-bob. Soliq stavkalari")
     current: dict | None = None
     preamble_blocks: list[str] = []
 
@@ -289,14 +334,19 @@ def split_articles(full_text: str) -> list[dict]:
             current = {
                 "article": m.group(1),
                 "article_title": m.group(2).strip(),
-                "chapter": chapter,
+                "chapter": " — ".join(s for s in (section, bob) if s),
                 "text": "",
             }
             continue
 
         if _SECTION_RE.match(block):
             flush()
-            chapter = block
+            # Keep the full bo'lim → bob hierarchy: a bob alone ("Soliq
+            # stavkalari") doesn't say WHICH tax — that lives in the bo'lim.
+            if re.search(r"bo[ʻ‘’'ʼ`]lim\b", block[:40], re.IGNORECASE):
+                section, bob = block, ""
+            else:
+                bob = block
             continue
 
         if current is not None:
@@ -323,8 +373,12 @@ def build_chunks(doc: dict, units: list[dict]) -> tuple[list[str], list[str], li
     texts: list[str] = []
     metas: list[dict] = []
 
-    date = doc.get("date") or ""
-    date_num = int(date.replace("-", "")) if re.fullmatch(r"\d{4}-\d{2}-\d{2}", date) else 0
+    date_from = doc.get("date_from", "")
+    date_to = doc.get("date_to", "")
+    # 99999999 = still in force; 0 in date_to_num = validity unknown → never retrieved
+    date_from_num = _date_num(date_from, 0)
+    date_to_num = _date_num(date_to, 99999999) if date_to != "unknown" else 0
+    validity = f"{date_from or '????'} → {date_to if date_to and date_to != 'unknown' else 'hozirgacha'}"
 
     for unit in units:
         article = unit["article"]
@@ -338,6 +392,7 @@ def build_chunks(doc: dict, units: list[dict]) -> tuple[list[str], list[str], li
             header = "\n".join(
                 s for s in (
                     doc["title"],
+                    f"[Amal qilish davri: {validity}]",
                     unit["chapter"],
                     f"{label}. {unit['article_title']}".strip(". "),
                 ) if s
@@ -351,8 +406,11 @@ def build_chunks(doc: dict, units: list[dict]) -> tuple[list[str], list[str], li
                 "article_title": unit["article_title"],
                 "chapter": unit["chapter"],
                 "url": doc.get("url", ""),
-                "date": date,
-                "date_num": date_num,
+                "date_from": date_from,
+                "date_from_num": date_from_num,
+                "date_to": date_to if date_to != "unknown" else "",
+                "date_to_num": date_to_num,
+                "validity": validity,
                 "status": doc.get("status", ""),
                 "doc_type": doc.get("doc_type", ""),
                 "reg_num": doc.get("reg_num", ""),
@@ -362,12 +420,69 @@ def build_chunks(doc: dict, units: list[dict]) -> tuple[list[str], list[str], li
     return ids, texts, metas
 
 
-async def ingest_document(col, doc: dict, batch_size: int) -> int:
-    """Fetch, chunk, embed and upsert one document. Returns chunk count."""
-    raw = await read_lex_uz_document(doc["doc_id"])
-    if "error" in raw:
-        raise RuntimeError(raw["error"])
+def save_revisions(revisions: dict[str, list[str]]) -> None:
+    """Merge {doc_id: [iso revision dates]} into chroma_dir/revisions.json."""
+    path = Path(settings.chroma_dir) / "revisions.json"
+    existing: dict[str, list[str]] = {}
+    if path.exists():
+        try:
+            existing = json.loads(path.read_text())
+        except Exception:
+            pass
+    existing.update(revisions)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(json.dumps(existing, ensure_ascii=False, indent=1))
+    logger.info("revisions.json updated: %d documents", len(existing))
 
+
+def _norm_title(title: str) -> str:
+    """Normalize a doc title for successor matching: apostrophes, 'ning', punctuation."""
+    t = title.lower()
+    t = re.sub(r"[ʻʼ'’`]", "", t)
+    t = t.replace("respublikasining", "respublikasi")
+    t = re.sub(r"\([^)]*\)", "", t)  # "(birinchi qism)" etc.
+    return re.sub(r"[^a-z0-9а-яё]", "", t)
+
+
+def resolve_validity(docs: list[dict]) -> None:
+    """
+    Fill each doc's date_from / date_to in place.
+
+    - date_from: the page's "Kuchga kirish sanasi".
+    - date_to: the act_warning repeal date; for non-active docs without one
+      (e.g. the old Constitution: "yangi tahrirda qabul qilingan"), fall back
+      to the successor's date_from — the same-titled doc that came into force
+      later. Unresolvable non-active docs get date_to="unknown" (excluded
+      from retrieval, reported in the summary).
+    """
+    for doc in docs:
+        doc["date_from"] = doc.get("effective_from", "")
+        doc["date_to"] = doc.get("repeal_date", "")
+
+    for doc in docs:
+        if doc["date_to"] or doc.get("status") == "active":
+            continue
+        norm = _norm_title(doc["title"])
+        successors = [
+            d["date_from"] for d in docs
+            if d is not doc and d["date_from"] and _norm_title(d["title"]) == norm
+            and (not doc["date_from"] or d["date_from"] > doc["date_from"])
+        ]
+        if successors:
+            doc["date_to"] = min(successors)
+            logger.info(
+                "  %s: repeal date resolved from successor → %s", doc["doc_id"], doc["date_to"]
+            )
+        else:
+            doc["date_to"] = "unknown"
+            logger.warning(
+                "  %s (%s): non-active but no repeal date found — EXCLUDED from retrieval",
+                doc["doc_id"], doc["title"][:50],
+            )
+
+
+async def ingest_document(col, doc: dict, raw: dict, batch_size: int) -> int:
+    """Chunk, embed and upsert one pre-fetched document. Returns chunk count."""
     units = split_articles(raw.get("full_text", ""))
     if not units:
         raise RuntimeError("no article units extracted")
@@ -389,7 +504,11 @@ async def ingest_document(col, doc: dict, batch_size: int) -> int:
         )
 
     n_articles = sum(1 for u in units if u["article"])
-    logger.info("%s — %d articles, %d chunks", doc["title"], n_articles, len(ids))
+    logger.info(
+        "%s [%s → %s] — %d articles, %d chunks",
+        doc["title"], doc.get("date_from") or "????",
+        doc.get("date_to") or "hozirgacha", n_articles, len(ids),
+    )
     return len(ids)
 
 
@@ -400,9 +519,27 @@ async def main() -> None:
     parser.add_argument("--category", choices=list(_CATEGORY_FFORM), default=None,
                         help="ingest only this category (default: all)")
     parser.add_argument("--batch-size", type=int, default=16, help="embedding batch size")
+    parser.add_argument("--revisions-only", action="store_true",
+                        help="only refresh revisions.json for already-ingested docs (no embedding)")
     args = parser.parse_args()
 
     logging.basicConfig(level=logging.INFO, format="%(message)s")
+
+    if args.revisions_only:
+        col = get_collection()
+        metas = col.get(include=["metadatas"])["metadatas"] or []
+        doc_ids = sorted({m["doc_id"] for m in metas})
+        logger.info("refreshing revision dates for %d stored documents ...", len(doc_ids))
+        revisions: dict[str, list[str]] = {}
+        for idx, doc_id in enumerate(doc_ids, 1):
+            raw = await read_lex_uz_document(doc_id)
+            if "error" in raw:
+                logger.error("[%d/%d] FAILED %s: %s", idx, len(doc_ids), doc_id, raw["error"])
+                continue
+            revisions[doc_id] = raw.get("revision_dates", [])
+            logger.info("[%d/%d] %s — %d revisions", idx, len(doc_ids), doc_id, len(revisions[doc_id]))
+        save_revisions(revisions)
+        return
 
     if args.reset:
         client = chromadb.PersistentClient(path=settings.chroma_dir)
@@ -420,26 +557,51 @@ async def main() -> None:
     ok = 0
     failed: list[str] = []
 
+    unresolved: list[str] = []
+
     for category in categories:
         listing = await list_lex_documents(_CATEGORY_FFORM[category])
         if listing.get("error"):
             logger.error("listing %s failed: %s", category, listing["error"])
             continue
 
-        docs = [d for d in listing["results"] if d.get("status") != "repealed"]
+        # ALL documents — including repealed ones; retrieval filters by
+        # validity range so historical questions hit the right edition.
+        docs = listing["results"]
         if args.limit:
             docs = docs[:args.limit]
         logger.info("== %s: %d documents to ingest ==", category, len(docs))
 
+        # Phase 1: fetch every document (text + dates) so repeal dates missing
+        # from a page can be resolved from its successor's effective date.
+        raws: dict[str, dict] = {}
         for idx, doc in enumerate(docs, 1):
             doc["category"] = category
+            logger.info("[%d/%d] fetching %s ...", idx, len(docs), doc["doc_id"])
+            raw = await read_lex_uz_document(doc["doc_id"])
+            if "error" in raw:
+                failed.append(f"{doc['doc_id']} ({doc['title'][:60]}): {raw['error']}")
+                logger.error("[%d/%d] FAILED %s: %s", idx, len(docs), doc["doc_id"], raw["error"])
+                continue
+            doc["effective_from"] = raw.get("effective_from", "")
+            doc["repeal_date"] = raw.get("repeal_date", "")
+            raws[doc["doc_id"]] = raw
+
+        fetched = [d for d in docs if d["doc_id"] in raws]
+        resolve_validity(fetched)
+        save_revisions({d["doc_id"]: raws[d["doc_id"]].get("revision_dates", []) for d in fetched})
+        unresolved.extend(
+            f"{d['doc_id']} ({d['title'][:60]})" for d in fetched if d["date_to"] == "unknown"
+        )
+
+        # Phase 2: chunk, embed, upsert.
+        for idx, doc in enumerate(fetched, 1):
             try:
-                logger.info("[%d/%d] fetching %s ...", idx, len(docs), doc["doc_id"])
-                total_chunks += await ingest_document(col, doc, args.batch_size)
+                total_chunks += await ingest_document(col, doc, raws[doc["doc_id"]], args.batch_size)
                 ok += 1
             except Exception as exc:
                 failed.append(f"{doc['doc_id']} ({doc['title'][:60]}): {exc}")
-                logger.error("[%d/%d] FAILED %s: %s", idx, len(docs), doc["doc_id"], exc)
+                logger.error("[%d/%d] FAILED %s: %s", idx, len(fetched), doc["doc_id"], exc)
 
     logger.info(
         "\nDone: %d documents ingested, %d chunks in collection %r (%d total), %d failed",
@@ -447,6 +609,8 @@ async def main() -> None:
     )
     for f in failed:
         logger.info("  failed: %s", f)
+    for u in unresolved:
+        logger.warning("  validity unresolved (excluded from retrieval): %s", u)
 
 
 if __name__ == "__main__":
