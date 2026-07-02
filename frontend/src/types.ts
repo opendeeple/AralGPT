@@ -1,6 +1,6 @@
 // Shared wire/state types for the AralGPT frontend.
 // The SSE chunk union and segment tree mirror the backend contract
-// (backend/agents/lex_agent.py, tool_loop.py, main_agent.py).
+// (backend/models/base/base_model.py, rag/rag.py).
 
 // ── Media ────────────────────────────────────────────────────────────────────
 
@@ -50,9 +50,7 @@ export interface ToolResultChunk {
   type: 'tool_result'
   name: string
   error?: string | null
-  // lex terminal result
-  summary?: string
-  // search_lex_articles result
+  // lex / search_lex_articles result
   total_found?: number
   returned?: number
   results?: SearchResult[]
@@ -61,6 +59,7 @@ export interface ToolResultChunk {
   title?: string
   doc_id?: string
   url?: string
+  summary?: string
 }
 
 export interface ErrorChunk {
@@ -112,7 +111,7 @@ export interface TextSeg {
 
 export type SegStatus = 'running' | 'done'
 
-/** Nested sub-tool call inside a lex block (search_lex_articles etc.) */
+/** A tool call (lex, legacy search_lex_articles/list_lex_documents, etc.) */
 export interface SubCallSeg {
   type: 'tool_call'
   name: string
@@ -131,17 +130,7 @@ export interface SubCallSeg {
   summary?: string
 }
 
-export interface LexCallSeg {
-  type: 'tool_call'
-  name: 'lex'
-  args: Record<string, unknown>
-  status: SegStatus
-  summary: string | null
-  error: string | null
-  subSegments: (TextSeg | SubCallSeg)[]
-}
-
-export type Segment = TextSeg | LexCallSeg
+export type Segment = TextSeg | SubCallSeg
 
 // ── Chat messages (hooks/useChat.ts) ─────────────────────────────────────────
 

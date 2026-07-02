@@ -9,7 +9,7 @@ import {
   Search, FileText, Loader, ChevronDown, BookOpen,
 } from 'lucide-react'
 import { getTextContent, formatTime } from '../hooks/useChat'
-import type { AssistantMsg, ChatMessage, LexCallSeg, Media, SubCallSeg, UserMsg } from '../types'
+import type { AssistantMsg, ChatMessage, Media, SubCallSeg, UserMsg } from '../types'
 import { cn } from '@/lib/utils'
 import { toastSuccess, toastError } from '@/lib/toast'
 import { Button } from '@/components/ui/button'
@@ -274,7 +274,7 @@ export function LegalArticleTags({ articles }: { articles?: string[] }) {
 // ── Tool chips (search_lex_articles, legacy list_lex_documents) ──────────────
 
 export function ToolChip({ tc }: { tc: SubCallSeg }) {
-  const isSearch = tc.name === 'list_lex_documents' || tc.name === 'search_lex_articles'
+  const isSearch = tc.name === 'lex' || tc.name === 'list_lex_documents' || tc.name === 'search_lex_articles'
   const isRunning = tc.status === 'running'
 
   const isClickable = !isRunning && !tc.error && Boolean(
@@ -296,7 +296,7 @@ export function ToolChip({ tc }: { tc: SubCallSeg }) {
 
   const Icon = isSearch ? Search : FileText
   const label = isSearch
-    ? [tc.args?.type ?? tc.args?.query, tc.dateFilter].filter(Boolean).join(' · ')
+    ? [tc.args?.type ?? tc.args?.query, tc.dateFilter ?? tc.args?.date].filter(Boolean).join(' · ')
     : [tc.title, tc.args?.query].filter(Boolean).join(' · ') || 'o\'qish'
 
   return (
@@ -323,59 +323,6 @@ export function ToolChip({ tc }: { tc: SubCallSeg }) {
   )
 }
 
-// ── Lex activity block ───────────────────────────────────────────────────────
-
-export function LexBlock({ tc }: { tc: LexCallSeg }) {
-  const isRunning = tc.status === 'running'
-  const [open, setOpen] = useState(true)
-
-  useEffect(() => {
-    if (!isRunning) setOpen(false)
-  }, [isRunning])
-
-  return (
-    <Collapsible
-      open={open}
-      onOpenChange={setOpen}
-      disabled={isRunning}
-      className="my-2 flex flex-col gap-1.5 border-l-2 border-lex/35 py-2 pl-3"
-    >
-      <CollapsibleTrigger asChild>
-        <button
-          className={cn(
-            'flex w-full items-center gap-1.5 text-[0.6875rem] font-medium text-muted-foreground select-none',
-            isRunning ? 'cursor-default text-lex' : 'cursor-pointer hover:text-lex'
-          )}
-        >
-          <BookOpen size={11} />
-          <span>lex.uz</span>
-          {typeof tc.args?.query === 'string' && tc.args.query && (
-            <span className="max-w-70 overflow-hidden text-ellipsis whitespace-nowrap font-normal text-muted-foreground/70">
-              {tc.args.query}
-            </span>
-          )}
-          {isRunning
-            ? <Loader size={11} className="ml-auto shrink-0 animate-spin" />
-            : <ChevronDown size={12} className={cn('ml-auto shrink-0 transition-transform', !open && '-rotate-90')} />
-          }
-        </button>
-      </CollapsibleTrigger>
-      <CollapsibleContent className="flex flex-col gap-1.5">
-        {(tc.subSegments || []).map((sub, i) => {
-          if (sub.type === 'text') {
-            if (!sub.text.trim()) return null
-            return <span key={i} className="text-[0.8125rem] leading-relaxed text-muted-foreground">{sub.text.trim()}</span>
-          }
-          if (sub.type === 'tool_call') {
-            return <ToolChip key={i} tc={sub} />
-          }
-          return null
-        })}
-        {isRunning && <span className="ml-0.5 inline-block h-3.5 w-0.5 animate-pulse bg-current align-text-bottom" />}
-      </CollapsibleContent>
-    </Collapsible>
-  )
-}
 
 // ── AI message content ───────────────────────────────────────────────────────
 
@@ -492,8 +439,8 @@ function AiContent({ message, onRetry }: { message: AssistantMsg; onRetry?: (id:
             </Fragment>
           )
         }
-        if (seg.type === 'tool_call' && seg.name === 'lex') {
-          return <LexBlock key={i} tc={seg} />
+        if (seg.type === 'tool_call') {
+          return <ToolChip key={i} tc={seg} />
         }
         return null
       })}

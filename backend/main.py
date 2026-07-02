@@ -9,14 +9,13 @@ from fastapi import FastAPI, File, Form, UploadFile
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import StreamingResponse
 
-from models import ChatRequest, HealthResponse
+from schemas import ChatRequest, HealthResponse
 from settings import settings
 from vision import process_image
-from agents._ollama import sse_bytes
-from agents.main_agent import run_main_agent
-from agents.emergency_agent import run_audio_analysis, run_document_analysis
-from transcription import transcribe_audio
-from pdf_vision import extract_pdf_text
+from models.base.base_model import sse_bytes
+from models.chat_model import ChatModel
+from models.audio_model import AudioModel
+from models.document_model import DocumentModel
 
 logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s: %(message)s")
 logger = logging.getLogger(__name__)
@@ -98,17 +97,18 @@ def _to_ollama_messages(messages: list[dict]) -> list[dict]:
 
 @app.post("/api/chat")
 async def chat(request: ChatRequest):
-    model = request.model or settings.main_model
+    model_name = request.model or settings.main_model
     messages = [_serialize_message(m) for m in request.messages]
     conversation = _to_ollama_messages(messages)
+    chat_model = ChatModel(model=model_name)
 
     async def event_stream():
         try:
-            async for chunk in run_main_agent(conversation, model=model):
+            async for chunk in chat_model.run(conversation):
                 yield chunk
         except Exception as e:
             logger.exception("chat stream failed")
-            yield f"data: {json.dumps({'error': str(e)})}\n\n".encode()
+            yield sse_bytes({"error": str(e)})
             yield b"data: [DONE]\n\n"
 
     return StreamingResponse(
@@ -138,17 +138,18 @@ async def upload(file: UploadFile = File(...)):
 # EmergencyAI endpoints
 # ---------------------------------------------------------------------------
 
-@app.post("/api/emergency/audio")
+@app.post("/api/emergency/audio-analyze")
 async def emergency_audio(file: UploadFile = File(...)):
     file_bytes = await file.read()
     fname = file.filename or "audio"
+    audio_model = AudioModel()
 
     async def event_stream():
         try:
             yield sse_bytes({"type": "transcribe_start"})
-            transcript = await transcribe_audio(file_bytes, fname)
+            transcript = await audio_model.transcribe(file_bytes, fname)
             yield sse_bytes({"type": "transcribe_done", "transcript": transcript})
-            async for chunk in run_audio_analysis(transcript):
+            async for chunk in audio_model.analyze(transcript):
                 yield chunk
         except Exception as e:
             logger.exception("emergency audio analysis failed")
@@ -162,7 +163,7 @@ async def emergency_audio(file: UploadFile = File(...)):
     )
 
 
-@app.post("/api/emergency/document")
+@app.post("/api/emergency/document-analyze")
 async def emergency_document(file: UploadFile = File(...), audio_context: Optional[str] = Form(None)):
     file_bytes = await file.read()
     fname = file.filename or "document.pdf"
@@ -170,13 +171,14 @@ async def emergency_document(file: UploadFile = File(...), audio_context: Option
         parsed_context = json.loads(audio_context) if audio_context else None
     except json.JSONDecodeError:
         parsed_context = None
+    document_model = DocumentModel()
 
     async def event_stream():
         try:
             yield sse_bytes({"type": "extract_start"})
-            pdf_text = await extract_pdf_text(file_bytes, fname)
+            pdf_text = await document_model.scan(file_bytes, fname)
             yield sse_bytes({"type": "extract_done", "text": pdf_text})
-            async for chunk in run_document_analysis(pdf_text, parsed_context):
+            async for chunk in document_model.analysis(pdf_text, parsed_context):
                 yield chunk
         except Exception as e:
             logger.exception("emergency document analysis failed")

@@ -72,7 +72,7 @@ async function* streamMultipartSSE(url: string, formData: FormData): AsyncGenera
 export async function* streamEmergencyAudio(file: File): AsyncGenerator<SSEChunk> {
   const formData = new FormData()
   formData.append('file', file)
-  yield* streamMultipartSSE('/api/emergency/audio', formData)
+  yield* streamMultipartSSE('/api/emergency/audio-analyze', formData)
 }
 
 export async function* streamEmergencyDocument(
@@ -84,5 +84,5 @@ export async function* streamEmergencyDocument(
   if (audioContext) {
     formData.append('audio_context', JSON.stringify(audioContext))
   }
-  yield* streamMultipartSSE('/api/emergency/document', formData)
+  yield* streamMultipartSSE('/api/emergency/document-analyze', formData)
 }

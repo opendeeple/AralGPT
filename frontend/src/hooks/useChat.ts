@@ -19,7 +19,7 @@ import type {
 //   user:      { id, role, content (string), media }
 //   assistant: { id, role, segments, thinking, media, isStreaming, isError }
 //
-// segments — see segmentEvents.ts for the shared TextSeg/LexCallSeg/SubCallSeg shape.
+// segments — see segmentEvents.ts for the shared TextSeg/SubCallSeg shape.
 
 function getTextContent(message: ChatMessage): string {
   if (!('segments' in message)) return message.content || ''

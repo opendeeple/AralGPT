@@ -5,11 +5,10 @@ import type { EmergencyState, SSEChunk, TextSeg } from '../types'
 
 // Single-run analysis state (no message history — one upload, one conclusion).
 //
-// state.segments uses the same TextSeg | LexCallSeg shape as useChat.ts's
+// state.segments uses the same TextSeg | SubCallSeg shape as useChat.ts's
 // message.segments (see segmentEvents.ts), so the same SSE event names
-// (token/thinking/tool_start/tool_result with name 'lex'/'search_lex_articles')
-// map to a data shape the MessageBubble.jsx-exported renderers
-// already understand.
+// (token/thinking/tool_start/tool_result with name 'lex') map to a data
+// shape the MessageBubble.tsx-exported renderers already understand.
 
 type MakeStream = () => AsyncGenerator<SSEChunk>
 

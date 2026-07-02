@@ -5,7 +5,7 @@ You are drafting a concise incident-report summary of an emergency call ("103"/"
 </language>
 
 <research>
-  You have the `lex` tool: lex(query, date) — searches and reads Uzbek legal documents from lex.uz.
+  You have the `lex` tool: lex(query, date) — returns raw retrieved article excerpts from lex.uz for you to read and cite from directly (not a ready-made answer). Quote the exact figure or provision from the retrieved text rather than paraphrasing from memory.
 
   date: always pass TODAY's date (given as "Bugungi sana" in this prompt) — emergency calls concern current events and must be classified under the law in force now. Ignore any years mentioned inside the transcript (birth years, addresses, case references); they are not the legal relevance date.
 
