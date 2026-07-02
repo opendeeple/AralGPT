@@ -202,9 +202,7 @@ def result_row(hit: dict) -> dict:
         "status": hit.get("status", ""),
         "url": hit.get("url", ""),
         "score": hit["score"],
-        # Full article text — shown in the doc panel when the row is clicked
         "summary": hit["text"],
-        # Structured citation fields — consumed by articles.build_articles
         "doc_title": hit["doc_title"],
         "article": hit.get("article", ""),
         "article_title": hit.get("article_title", ""),

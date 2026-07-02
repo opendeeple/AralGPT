@@ -73,10 +73,6 @@ async function streamInto(
             return { ...a, segments: applySegmentEvent(a.segments, chunk) }
           }
 
-          if (chunk.type === 'articles') {
-            return { ...a, articles: chunk.items || [] }
-          }
-
           return m
         })
       )
@@ -104,7 +100,6 @@ function makeAssistantMsg(id: string): AssistantMsg {
     role: 'assistant',
     segments: [],
     thinking: '',
-    articles: [],
     media: [],
     isStreaming: true,
     isError: false,

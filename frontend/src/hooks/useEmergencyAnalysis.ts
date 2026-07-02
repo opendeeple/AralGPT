@@ -20,7 +20,6 @@ function initialState(): EmergencyState {
     extractedText: '',
     segments: [],
     thinking: '',
-    articles: [],
     error: null,
   }
 }
@@ -41,9 +40,6 @@ function applyEvent(state: EmergencyState, chunk: SSEChunk): EmergencyState {
 
     case 'thinking':
       return { ...state, status: 'analyzing', thinking: (state.thinking || '') + chunk.text }
-
-    case 'articles':
-      return { ...state, articles: chunk.items || [] }
 
     case 'error':
       return { ...state, status: 'error', error: chunk.error }

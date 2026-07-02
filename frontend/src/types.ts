@@ -67,11 +67,6 @@ export interface ErrorChunk {
   error: string
 }
 
-export interface ArticlesChunk {
-  type: 'articles'
-  items: string[]
-}
-
 export interface TranscribeStartChunk {
   type: 'transcribe_start'
 }
@@ -96,7 +91,6 @@ export type SSEChunk =
   | ToolStartChunk
   | ToolResultChunk
   | ErrorChunk
-  | ArticlesChunk
   | TranscribeStartChunk
   | TranscribeDoneChunk
   | ExtractStartChunk
@@ -147,7 +141,6 @@ export interface AssistantMsg {
   role: 'assistant'
   segments: Segment[]
   thinking: string
-  articles: string[]
   media: Media[]
   isStreaming: boolean
   isError: boolean
@@ -190,7 +183,6 @@ export interface EmergencyState {
   extractedText: string
   segments: Segment[]
   thinking: string
-  articles: string[]
   error: string | null
 }
 

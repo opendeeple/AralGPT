@@ -6,7 +6,6 @@ contradictions can be flagged.
 
 from typing import AsyncGenerator, Optional
 
-from articles import stream_with_articles
 from models.base.base_model import BaseModel
 from pdf_vision import extract_pdf_text
 from settings import settings
@@ -25,4 +24,4 @@ class DocumentModel:
         parts.append("Inspector's conclusion document (extracted text):\n\n" + pdf_text)
         user_content = "\n\n---\n\n".join(parts)
         base = BaseModel("document-system.md", model=settings.emergency_model, think=True)
-        return stream_with_articles(base, [{"role": "user", "content": user_content}])
+        return base.run([{"role": "user", "content": user_content}])

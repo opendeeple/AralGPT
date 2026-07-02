@@ -1,7 +1,7 @@
 import { useRef, useState, type ChangeEvent, type DragEvent } from 'react'
 import { Mic, FileText, Lock, Loader, AlertCircle, Paperclip, RefreshCw, ChevronDown, Copy, Check, type LucideIcon } from 'lucide-react'
 import { useEmergencyAnalysis } from '../hooks/useEmergencyAnalysis'
-import { Markdown, ReasoningBlock, ToolChip, LegalArticleTags } from '../components/MessageBubble'
+import { Markdown, ReasoningBlock, ToolChip, LexResultsSection } from '../components/MessageBubble'
 import AppHeader from '../components/AppHeader'
 import { cn } from '@/lib/utils'
 import { toastSuccess, toastError } from '@/lib/toast'
@@ -195,11 +195,13 @@ function AnalysisOutput({ state, onRetry }: { state: EmergencyAnalysis; onRetry:
 
       {state.segments.map((seg, i) => {
         if (seg.type === 'text') return <Markdown key={i} text={seg.text} />
-        if (seg.type === 'tool_call') return <ToolChip key={i} tc={seg} />
+        if (seg.type === 'tool_call') {
+          return seg.name === 'lex'
+            ? <LexResultsSection key={i} tc={seg} />
+            : <ToolChip key={i} tc={seg} />
+        }
         return null
       })}
-
-      <LegalArticleTags articles={state.articles} />
 
       {state.status === 'error' && (
         <Alert variant="destructive">

@@ -131,10 +131,7 @@ class BaseModel:
     Runs `system_prompt_filename` (loaded from `backend/prompts/`) as the
     system message for a multi-turn Ollama conversation via a 2-node LangGraph
     StateGraph, optionally offering a single `lex` tool that fetches raw
-    article excerpts directly from RAG.
-
-    Does not emit a trailing [DONE] — callers (articles.stream_with_articles)
-    append that themselves.
+    article excerpts directly from RAG. Emits a trailing [DONE] itself.
     """
 
     def __init__(
@@ -331,3 +328,5 @@ class BaseModel:
                 fallback_text = ""
             if fallback_text:
                 yield sse_bytes({"type": "token", "text": fallback_text})
+
+        yield b"data: [DONE]\n\n"

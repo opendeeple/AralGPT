@@ -6,7 +6,7 @@ import { Prism as SyntaxHighlighter } from 'react-syntax-highlighter'
 import { oneDark } from 'react-syntax-highlighter/dist/esm/styles/prism'
 import {
   Code2, Copy, Check, Volume2, Square, RefreshCw, Pencil,
-  Search, FileText, Loader, ChevronDown, BookOpen,
+  Search, FileText, Loader, ChevronDown, BookOpen, ExternalLink,
 } from 'lucide-react'
 import { getTextContent, formatTime } from '../hooks/useChat'
 import type { AssistantMsg, ChatMessage, Media, SubCallSeg, UserMsg } from '../types'
@@ -255,26 +255,10 @@ function MediaGrid({ media }: { media?: Media[] }) {
   )
 }
 
-// ── Legal article tags ───────────────────────────────────────────────────────
-
-export function LegalArticleTags({ articles }: { articles?: string[] }) {
-  if (!articles?.length) return null
-  return (
-    <div className="my-2 flex flex-col gap-2 border-l-2 border-lex/35 py-2 pl-3">
-      {articles.map((source, i) => (
-        <span key={i} className="flex items-center gap-1.5 text-[0.6875rem] font-medium text-muted-foreground">
-          <BookOpen size={11} className="shrink-0" />
-          <span className="text-foreground">{source}</span>
-        </span>
-      ))}
-    </div>
-  )
-}
-
-// ── Tool chips (search_lex_articles, legacy list_lex_documents) ──────────────
+// ── Tool chips (legacy list_lex_documents / doc-read shaped results) ─────────
 
 export function ToolChip({ tc }: { tc: SubCallSeg }) {
-  const isSearch = tc.name === 'lex' || tc.name === 'list_lex_documents' || tc.name === 'search_lex_articles'
+  const isSearch = tc.name === 'list_lex_documents' || tc.name === 'search_lex_articles'
   const isRunning = tc.status === 'running'
 
   const isClickable = !isRunning && !tc.error && Boolean(
@@ -314,15 +298,75 @@ export function ToolChip({ tc }: { tc: SubCallSeg }) {
       {isRunning ? <Loader size={11} className="animate-spin" /> : <Icon size={11} />}
       <span className="max-w-[70vw] overflow-hidden text-ellipsis whitespace-nowrap text-foreground sm:max-w-[46ch]">{label}</span>
       {isSearch && !isRunning && !tc.error && tc.totalFound != null && (
-        <span className="text-success tabular-nums">
-          {tc.returned != null ? `${tc.returned}/` : ''}{tc.totalFound.toLocaleString()}
-        </span>
+        <span className="text-success tabular-nums">{tc.totalFound.toLocaleString()}</span>
       )}
       {tc.error && <span className="text-destructive">xato</span>}
     </span>
   )
 }
 
+// ── Lex search results section (collapsible, links straight to lex.uz) ───────
+
+export function LexResultsSection({ tc }: { tc: SubCallSeg }) {
+  const isRunning = tc.status === 'running'
+  const [open, setOpen] = useState(false)
+
+  return (
+    <Collapsible
+      open={open}
+      onOpenChange={setOpen}
+      disabled={isRunning}
+      className="my-2 flex flex-col gap-1.5 border-l-2 border-lex/35 py-2 pl-3"
+    >
+      <CollapsibleTrigger asChild>
+        <button
+          className={cn(
+            'flex w-full items-center gap-1.5 text-[0.6875rem] font-medium text-muted-foreground select-none',
+            isRunning ? 'cursor-default text-lex' : 'cursor-pointer hover:text-lex'
+          )}
+        >
+          <BookOpen size={11} />
+          <span>lex.uz</span>
+          {typeof tc.args?.query === 'string' && tc.args.query && (
+            <span className="max-w-70 overflow-hidden text-ellipsis whitespace-nowrap font-normal text-muted-foreground/70">
+              {tc.args.query}
+            </span>
+          )}
+          {!isRunning && !tc.error && tc.totalFound != null && (
+            <span className="text-success tabular-nums">{tc.totalFound.toLocaleString()}</span>
+          )}
+          {tc.error && <span className="text-destructive">xato</span>}
+          {isRunning
+            ? <Loader size={11} className="ml-auto shrink-0 animate-spin" />
+            : <ChevronDown size={12} className={cn('ml-auto shrink-0 transition-transform', !open && '-rotate-90')} />
+          }
+        </button>
+      </CollapsibleTrigger>
+      <CollapsibleContent className="flex flex-col gap-0.5">
+        {(tc.results || []).map((r) => (
+          <a
+            key={`${r.doc_id}:${r.article}`}
+            href={r.url}
+            target="_blank"
+            rel="noreferrer"
+            className="flex items-start gap-1.5 rounded-lg px-1.5 py-1 text-[0.75rem] leading-snug text-foreground transition-colors hover:bg-foreground/5"
+          >
+            <ExternalLink size={11} className="mt-0.5 shrink-0 text-muted-foreground" />
+            <span className="flex-1">
+              {r.title}
+              <span className="block text-[0.6875rem] text-muted-foreground">
+                {[r.doc_type, r.date].filter(Boolean).join(' · ')}
+              </span>
+            </span>
+          </a>
+        ))}
+        {!isRunning && (!tc.results || tc.results.length === 0) && (
+          <span className="px-1.5 py-1 text-[0.75rem] text-muted-foreground">Natija topilmadi</span>
+        )}
+      </CollapsibleContent>
+    </Collapsible>
+  )
+}
 
 // ── AI message content ───────────────────────────────────────────────────────
 
@@ -440,12 +484,12 @@ function AiContent({ message, onRetry }: { message: AssistantMsg; onRetry?: (id:
           )
         }
         if (seg.type === 'tool_call') {
-          return <ToolChip key={i} tc={seg} />
+          return seg.name === 'lex'
+            ? <LexResultsSection key={i} tc={seg} />
+            : <ToolChip key={i} tc={seg} />
         }
         return null
       })}
-
-      <LegalArticleTags articles={message.articles} />
 
       {!isStreaming && (hasText || message.isError) && (
         <AiActions message={message} onRetry={onRetry} />
