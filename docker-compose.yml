@@ -1,0 +1,100 @@
+services:
+  backend:
+    build:
+      context: ./apps/backend
+    env_file:
+      - ./apps/backend/.env
+    environment:
+      OLLAMA_NATIVE_URL: ${OLLAMA_NATIVE_URL:-http://host.docker.internal:11434}
+    extra_hosts:
+      - "host.docker.internal:host-gateway"
+    volumes:
+      - chroma_db:/app/chroma_db
+      # Without this, every container recreation wipes the Whisper model
+      # cache, forcing a ~2.9GB re-download (confirmed: cost 5+ minutes).
+      - whisper_cache:/root/.cache/whisper
+    # GPU access for Whisper transcription — shares the card with Ollama's
+    # LLM inference on the host, which runs outside Docker entirely.
+    deploy:
+      resources:
+        reservations:
+          devices:
+            - driver: nvidia
+              count: 1
+              capabilities: [gpu]
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://localhost:8000/health')"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+      start_period: 15s
+    restart: unless-stopped
+
+  chat:
+    build:
+      context: .
+      dockerfile: apps/chat/Dockerfile
+    environment:
+      AUTH_USER: ${CHAT_AUTH_USER:?set CHAT_AUTH_USER in .env}
+      AUTH_PASSWORD: ${CHAT_AUTH_PASSWORD:?set CHAT_AUTH_PASSWORD in .env}
+    depends_on:
+      - backend
+    restart: unless-stopped
+
+  # TLS-terminating edge proxy — routes by domain to chat/backend and
+  # auto-provisions Let's Encrypt certs once DNS points here.
+  edge:
+    build:
+      context: .
+      dockerfile: edge/Dockerfile
+    ports:
+      - "80:80"
+      - "443:443"
+    environment:
+      CHAT_AUTH_USER: ${CHAT_AUTH_USER:?set CHAT_AUTH_USER in .env}
+      CHAT_AUTH_PASSWORD: ${CHAT_AUTH_PASSWORD:?set CHAT_AUTH_PASSWORD in .env}
+    volumes:
+      - caddy_data:/data
+      - caddy_config:/config
+    depends_on:
+      - chat
+      - backend
+    restart: unless-stopped
+
+  # Vector-store viewer/admin tool — internal use only, never exposed publicly.
+  # Start explicitly with: docker compose --profile internal up -d viewer store-viewer
+  # Access via SSH tunnel: ssh -L 5174:localhost:5174 <server>
+  viewer:
+    build:
+      context: ./apps/backend
+    command: ["uvicorn", "rag.viewer:app", "--host", "0.0.0.0", "--port", "8001"]
+    env_file:
+      - ./apps/backend/.env
+    environment:
+      OLLAMA_NATIVE_URL: ${OLLAMA_NATIVE_URL:-http://host.docker.internal:11434}
+    extra_hosts:
+      - "host.docker.internal:host-gateway"
+    volumes:
+      - chroma_db:/app/chroma_db
+    profiles: ["internal"]
+    restart: unless-stopped
+
+  store-viewer:
+    build:
+      context: .
+      dockerfile: apps/store-viewer/Dockerfile
+    ports:
+      - "127.0.0.1:5174:80"
+    environment:
+      AUTH_USER: ${VIEWER_AUTH_USER:?set VIEWER_AUTH_USER in .env}
+      AUTH_PASSWORD: ${VIEWER_AUTH_PASSWORD:?set VIEWER_AUTH_PASSWORD in .env}
+    depends_on:
+      - viewer
+    profiles: ["internal"]
+    restart: unless-stopped
+
+volumes:
+  chroma_db:
+  caddy_data:
+  caddy_config:
+  whisper_cache:

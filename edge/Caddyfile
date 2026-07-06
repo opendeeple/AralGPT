@@ -1,0 +1,12 @@
+ai.aralhub.uz {
+    reverse_proxy chat:80
+}
+
+api.ai.aralhub.uz {
+    basic_auth {
+        __AUTH_USER__ __AUTH_HASH__
+    }
+    reverse_proxy backend:8000 {
+        flush_interval -1
+    }
+}

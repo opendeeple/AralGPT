@@ -1,0 +1,15 @@
+node_modules
+**/node_modules
+apps/*/dist
+apps/backend/.venv
+apps/backend/chroma_db
+apps/backend/__pycache__
+**/__pycache__
+.env
+apps/*/.env
+.git
+.claude
+checkpoints
+samples
+*.log
+.DS_Store

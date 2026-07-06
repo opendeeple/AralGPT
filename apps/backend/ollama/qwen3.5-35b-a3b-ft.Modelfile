@@ -1,0 +1,20 @@
+# Registers the fine-tuned checkpoint with Ollama as qwen3.5:35b-a3b-ft.
+#
+# The checkpoint itself (qwen3.5-35b-a3b-fine-tuned.gguf, ~23GB) is not
+# tracked in git — see apps/backend/bin/ship_model.sh, which ships it to a
+# server and generates a working copy of this file there (substituting the
+# real absolute path below — `ollama create`'s FROM requires an absolute
+# path to a local file; relative paths fail with "invalid model name" on
+# Ollama 0.30.11).
+#
+# Local rebuild (replace with your actual absolute checkpoint path):
+#   ollama create qwen3.5:35b-a3b-ft -f apps/backend/ollama/qwen3.5-35b-a3b-ft.Modelfile
+
+FROM /absolute/path/to/qwen3.5-35b-a3b-fine-tuned.gguf
+TEMPLATE {{ .Prompt }}
+RENDERER qwen3.5
+PARSER qwen3.5
+PARAMETER presence_penalty 1.5
+PARAMETER temperature 1
+PARAMETER top_k 20
+PARAMETER top_p 0.95
