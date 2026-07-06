@@ -1,0 +1,18 @@
+<!doctype html>
+<html lang="uz">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>Lex vector store</title>
+    <script>
+      (function () {
+        var theme = localStorage.getItem('store-viewer-theme') || 'dark'
+        if (theme === 'dark') document.documentElement.classList.add('dark')
+      })()
+    </script>
+  </head>
+  <body class="text-sm leading-relaxed antialiased">
+    <div id="root" class="flex min-h-dvh flex-col"></div>
+    <script type="module" src="/src/main.tsx"></script>
+  </body>
+</html>
