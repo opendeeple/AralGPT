@@ -4,6 +4,7 @@ from pydantic_settings import BaseSettings
 
 class Settings(BaseSettings):
     ollama_native_url: str = "http://localhost:11434"
+    cors_origins: str = "http://localhost:5173,http://localhost:3000,http://127.0.0.1:5173"
     main_model: str = "qwen3.5:4b"
     lex_model: str = "qwen3.5:9b"
     whisper_model: str = "small"
@@ -22,6 +23,10 @@ class Settings(BaseSettings):
     class Config:
         env_file = str(Path(__file__).parent / ".env")
         extra = "ignore"
+
+    @property
+    def cors_origins_list(self) -> list[str]:
+        return [origin.strip() for origin in self.cors_origins.split(",") if origin.strip()]
 
 
 settings = Settings()

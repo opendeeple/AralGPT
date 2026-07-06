@@ -1,1 +1,0 @@
-# to sync vector store from lex.uz

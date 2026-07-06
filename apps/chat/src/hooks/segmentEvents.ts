@@ -13,16 +13,6 @@
 
 import type { Segment, SubCallSeg, SSEChunk } from '../types'
 
-export function findLastRunningToolCall(segs: Segment[]): number {
-  for (let i = segs.length - 1; i >= 0; i--) {
-    const s = segs[i]
-    if (s.type === 'tool_call' && s.status === 'running') {
-      return i
-    }
-  }
-  return -1
-}
-
 // Applies a token/tool_start/tool_result chunk to a segments array, returning
 // a new array. Unrecognized chunk types are returned unchanged.
 export function applySegmentEvent(segments: Segment[], chunk: SSEChunk): Segment[] {

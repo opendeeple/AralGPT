@@ -30,11 +30,7 @@ app = FastAPI(title="AralGPT API", lifespan=lifespan)
 
 app.add_middleware(
     CORSMiddleware,
-    allow_origins=[
-        "http://localhost:5173",
-        "http://localhost:3000",
-        "http://127.0.0.1:5173",
-    ],
+    allow_origins=settings.cors_origins_list,
     allow_credentials=True,
     allow_methods=["*"],
     allow_headers=["*"],
@@ -176,7 +172,12 @@ async def emergency_document(file: UploadFile = File(...), audio_context: Option
     async def event_stream():
         try:
             yield sse_bytes({"type": "extract_start"})
-            pdf_text = await document_model.scan(file_bytes, fname)
+            pdf_text = ""
+            async for item in document_model.scan(file_bytes, fname):
+                if item.get("done"):
+                    pdf_text = item["text"]
+                else:
+                    yield sse_bytes({"type": "extract_progress", "page": item["page"], "total": item["total"]})
             yield sse_bytes({"type": "extract_done", "text": pdf_text})
             async for chunk in document_model.analysis(pdf_text, parsed_context):
                 yield chunk

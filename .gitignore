@@ -18,8 +18,8 @@ env/
 
 # Node
 node_modules/
-frontend/dist/
-frontend/dist-ssr/
+apps/chat/dist/
+apps/chat/dist-ssr/
 *.local
 
 # Logs
@@ -42,7 +42,10 @@ Thumbs.db
 .claude/
 
 # Vector store (built by backend/ingest_lex.py)
-backend/chroma_db/
+apps/backend/chroma_db/
 
 # Local test fixtures (not part of the project)
 /samples/
+
+# Model checkpoints (downloaded locally, not part of the project)
+/checkpoints/

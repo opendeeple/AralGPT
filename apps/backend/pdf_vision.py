@@ -31,7 +31,11 @@ _EXTRACT_SYSTEM = (Path(__file__).parent / "prompts" / "ocr-system.md").read_tex
 
 # Same NUM_CTX as every other model call site — Ollama unloads/reloads a model
 # whenever num_ctx differs across calls to the same model instance.
-_vision_model = ChatOllama(model=settings.vision_model, num_ctx=NUM_CTX, base_url=settings.ollama_native_url)
+# reasoning=False: this is plain transcription, not a task that benefits from
+# extended thinking — leaving it on wastes a lot of time per page for nothing.
+_vision_model = ChatOllama(
+    model=settings.vision_model, reasoning=False, num_ctx=NUM_CTX, base_url=settings.ollama_native_url
+)
 
 
 def _render_pdf_pages(file_bytes: bytes) -> list[bytes]:
@@ -60,11 +64,16 @@ async def _extract_page_text(image_bytes: bytes, page_num: int, total: int) -> s
     return content
 
 
-async def extract_pdf_text(file_bytes: bytes, filename: str) -> str:
-    """Render every page of the PDF and OCR it via the vision model, one page at a time."""
+async def extract_pdf_text(file_bytes: bytes, filename: str):
+    """Render every page of the PDF and OCR it via the vision model, one page at
+    a time. Yields a progress dict after each page, then a final
+    {"done": True, "text": ...} — a multi-page document can take many minutes
+    end to end, so the caller forwards progress as SSE events to keep the
+    connection alive rather than going silent until everything finishes."""
     pages = _render_pdf_pages(file_bytes)
     if not pages:
-        return ""
+        yield {"done": True, "text": ""}
+        return
 
     parts = []
     for i, img in enumerate(pages):
@@ -72,8 +81,9 @@ async def extract_pdf_text(file_bytes: bytes, filename: str) -> str:
             text = await _extract_page_text(img, i + 1, len(pages))
         except Exception as exc:
             logger.warning("page %d OCR extraction failed: %s", i + 1, exc)
-            continue
+            text = ""
         if text.strip():
             parts.append(f"--- Page {i + 1} ---\n{text.strip()}")
+        yield {"page": i + 1, "total": len(pages)}
 
-    return "\n\n".join(parts)
+    yield {"done": True, "text": "\n\n".join(parts)}
