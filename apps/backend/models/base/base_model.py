@@ -22,7 +22,7 @@ from langgraph.config import get_stream_writer
 from langgraph.errors import GraphRecursionError
 from langgraph.graph import END, StateGraph
 from langgraph.graph.message import add_messages
-from pydantic import BaseModel as PydanticBaseModel
+from pydantic import BaseModel as PydanticBaseModel, ValidationError
 
 from rag.rag import RAG, NOT_FOUND, build_context, result_row
 from settings import settings
@@ -334,16 +334,36 @@ class BaseModel:
             # One additional non-streaming call, constrained to the schema via
             # Ollama structured output, reusing the same research transcript
             # (tool results, narration, draft conclusion) the graph already built.
-            try:
-                async with asyncio.timeout(self.generation_timeout):
-                    structured = await self._chat_structured.ainvoke(
-                        run_messages
-                        + [HumanMessage(content="Endi yakuniy xulosangizni faqat berilgan JSON formatida yozing.")]
-                    )
-                parsed = self.response_schema.model_validate_json(structured.content)
+            # Under a long research transcript Ollama's schema-constrained
+            # decoding doesn't reliably keep every required field (observed
+            # empirically), so a validation failure gets one retry with the
+            # exact pydantic error fed back rather than discarding the answer.
+            structured_messages = run_messages + [
+                HumanMessage(content="Endi yakuniy xulosangizni faqat berilgan JSON formatida yozing.")
+            ]
+            parsed = None
+            for attempt in range(2):
+                try:
+                    async with asyncio.timeout(self.generation_timeout):
+                        structured = await self._chat_structured.ainvoke(structured_messages)
+                    parsed = self.response_schema.model_validate_json(structured.content)
+                    break
+                except ValidationError as exc:
+                    logger.warning("structured final call failed schema validation (attempt %d): %s", attempt + 1, exc)
+                    structured_messages = structured_messages + [
+                        AIMessage(content=structured.content),
+                        HumanMessage(content=(
+                            "JSON javobingiz sxemaga to'liq mos kelmadi:\n"
+                            f"{exc}\n\nBarcha majburiy maydonlari to'ldirilgan to'liq JSON obyektini qayta yozing."
+                        )),
+                    ]
+                except Exception:
+                    logger.exception("structured final call failed")
+                    break
+
+            if parsed is not None:
                 yield sse_bytes({"type": "result", "data": parsed.model_dump(mode="json")})
-            except Exception:
-                logger.exception("structured final call failed")
+            else:
                 yield sse_bytes({"type": "error", "error": "Xulosani tuzishda xatolik yuz berdi."})
             yield b"data: [DONE]\n\n"
             return
